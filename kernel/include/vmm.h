@@ -11,7 +11,8 @@ struct limine_memmap_response;
 
 // One set of page tables (one address space).
 struct vmm_space {
-    uint64_t pml4; // physical address of the top-level table
+    uint64_t pml4;  // physical address of the top-level table
+    uint64_t pages; // a user space's pages: mapped ones and page tables (ps)
 };
 
 // The kernel's page tables, live once vmm_init() returns.
@@ -48,6 +49,9 @@ void vmm_init_ap(void);
 // vmm_space_create: an empty lower half. False if there is no memory.
 // vmm_space_destroy: free the lower half's tables and every page mapped
 // there (the pages belong to the space). It must not be the active space.
+//
+// A user space's page tables come from pmm_alloc_user_page(), so they too
+// stop at the kernel's reserve.
 bool vmm_space_create(struct vmm_space *space);
 void vmm_space_destroy(struct vmm_space *space);
 
@@ -55,8 +59,10 @@ void vmm_space_destroy(struct vmm_space *space);
 // `virt` in `space`: every level present and user-accessible.
 bool vmm_user_accessible(struct vmm_space *space, uint64_t virt, bool write);
 
-// Map one 4 KiB page. Panics if `virt` is already mapped.
-void vmm_map(struct vmm_space *space, uint64_t virt, uint64_t phys, uint32_t flags);
+// Map one 4 KiB page. False if there is no memory for a page table it
+// needs (nothing is mapped then; tables made on the way stay, and are freed
+// with the space). Panics if `virt` is already mapped.
+bool vmm_map(struct vmm_space *space, uint64_t virt, uint64_t phys, uint32_t flags);
 
 // Unmap one 4 KiB page and flush it from the TLB, this CPU's and every other
 // one's that may hold it (a TLB shootdown, smp.h). Panics if it isn't

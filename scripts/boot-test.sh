@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot an ISO in QEMU without a display and check the kernel's serial output.
 #
-#   scripts/boot-test.sh <uefi|bios> <boot|power|crash|panic|fault|frame|nested> <iso> <logfile>
+#   scripts/boot-test.sh <uefi|bios> <boot|power|oom|crash|panic|fault|frame|nested> <iso> <logfile>
 #
 #   boot   pass when the kernel reports it's up, ACPI found all the CPUs QEMU
 #          was given and all of them came online, a PIT IRQ came in through
@@ -62,6 +62,11 @@
 #          time) and `poweroff` then turns it off through ACPI: QEMU exits on
 #          its own, with status 0. QEMU runs without -no-reboot here, so a
 #          reset or triple fault reboots instead of passing for a power-off
+#   oom    pass when /bin/hog, which maps memory until mmap fails, ends
+#          with ENOMEM, the shell carries on, and `mem` shows its pages came
+#          back (pages the kernel heap grew by meanwhile count as given back:
+#          the heap keeps them). Run it with QEMU_MEM=64M, under BIOS (Limine
+#          itself runs out of memory under UEFI in 64 MiB)
 #   crash  pass when the crash screen for the deliberate page fault appears,
 #          its backtrace naming the function that faulted (kmain+0x...)
 #   panic  pass when the shell's `panic` command panics the kernel, with a
@@ -77,12 +82,13 @@
 # UEFI mode needs the firmware path in $OVMF. Timeout: $BOOT_TIMEOUT (seconds).
 # Needs mtools and fsck.fat (dosfstools) for the FAT32 disk.
 # QEMU's CPU model: $QEMU_CPU (default max; max,-x2apic tests xAPIC mode).
+# Memory: $QEMU_MEM (default 512M).
 # USB keyboards: $QEMU_USB=1 (boot only).
 
 set -uo pipefail
 
 mode=${1:?mode: uefi|bios}
-expect=${2:?expect: boot|power|crash|panic|fault|frame|nested}
+expect=${2:?expect: boot|power|oom|crash|panic|fault|frame|nested}
 iso=${3:?iso path}
 log=${4:?log path}
 timeout_s=${BOOT_TIMEOUT:-90}
@@ -194,7 +200,7 @@ outputs=("^  reboot +restart the machine"
          "^physical: [0-9]+ MiB managed"
          "^cpus: +$smp in the MADT"
          "^ACPI .*: [0-9]+ tables via the"
-         "^ +[0-9]+ +running +[0-9]+ +[0-9]+ +[0-9]+ +sh"
+         "^ +[0-9]+ +running +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+K +sh"
          "^threads: 4 threads ran and exited"
          "^01:00\.0 Ethernet controller \[0200\]: 8086:10c9 \(rev 01\)"
          "^00:1f\.2 0106: 8086:2922 \(rev 02\)"
@@ -387,7 +393,7 @@ sys.exit(f"sectors {bad} of {sys.argv[1]} are wrong" if bad else 0)
 PY
 }
 
-args=(-M q35 -m 512M -cpu "${QEMU_CPU:-max}" -smp "$smp" -vga std -display none
+args=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-max}" -smp "$smp" -vga std -display none
       -serial "file:$log" -monitor "unix:$monitor,server=on,wait=off" -cdrom "$iso"
       -device edu -device pcie-root-port,id=rp1,chassis=1 -device igb,bus=rp1
       -device ahci,id=ahci1 -drive "if=none,id=disk,format=raw,file=$disk" -device ide-hd,drive=disk,bus=ahci1.0
@@ -523,6 +529,33 @@ check_commands() {
     return 1
 }
 
+# `mem`, `hog`, `mem`, then a command to show the shell carries on: hog must
+# end with ENOMEM, and the second `mem` show as many pages free as the
+# first, counting the kernel heap's pages as free (it may grow meanwhile,
+# and keeps what it grew) and allowing a few for the page tables that maps.
+hog_re="^hog: mapped and touched [0-9]+ MiB and [0-9]+ pages, then mmap failed: Out of memory"
+check_oom() {
+    local steps=("mem:^physical::1" "hog:$hog_re:1" "mem:^physical::2" "echo still here:^still here:1") step c re n j
+    for step in "${steps[@]}"; do
+        c=${step%%:*} re=${step#*:} n=${re##*:} re=${re%:*}
+        send_keys "=$c" ret || return 1
+        for (( j = 0; j < 60; j++ )); do
+            (( $(grep -Ec "$re" "$log") >= n )) && break
+            sleep 0.5
+        done
+        (( j < 60 )) || { echo "\`$c\` did not print /$re/"; return 1; }
+    done
+    python3 -I - "$log" <<'PY'
+import re, sys
+log = open(sys.argv[1], errors="replace").read()
+free = [int(n) for n in re.findall(r"^physical: .* free \((\d+) pages\)", log, re.M)]
+heap = [int(k) // 4 for k in re.findall(r"^heap: +(\d+) KiB mapped", log, re.M)]
+before, after = free[0] + heap[0], free[1] + heap[1]
+print(f"free + heap pages: {before} before hog, {after} after")
+sys.exit(0 if after >= before - 4 else 1)
+PY
+}
+
 # Wait up to 60 s for the kernel to have booted $1 times.
 wait_for_boots() {
     local j
@@ -619,6 +652,8 @@ if [[ "$result" == pass ]]; then
             send_keys =poweroff ret # QEMU may be gone before this returns
             if ! wait_for_exit || ! grep -Fq "$poweroff_marker" "$log"; then result=poweroff; fi
         fi ;;
+    oom)
+        if ! wait_for "$sh_marker" || ! check_oom > "$log.screen" 2>&1; then result=oom; fi ;;
     panic)
         send_keys =panic ret
         if ! wait_for "$halted_marker" || ! grep -Fq "$panic_marker" "$log" || ! grep -Eq "$panic_bt_re" "$log"; then
@@ -642,9 +677,9 @@ if [[ "$result" == pass ]]; then
     fi
 fi
 sleep 1 # let the last lines reach the log, and any stray interrupt arrive
-if [[ "$result" == pass && ( "$expect" == boot || "$expect" == power ) ]] && grep -Eq "$fail_re" "$log"; then result=fail; fi
+if [[ "$result" == pass && "$expect" =~ ^(boot|power|oom)$ ]] && grep -Eq "$fail_re" "$log"; then result=fail; fi
 
-label="[$mode/$expect${QEMU_CPU:+ -cpu $QEMU_CPU}${QEMU_USB:+ +usb}]"
+label="[$mode/$expect${QEMU_CPU:+ -cpu $QEMU_CPU}${QEMU_MEM:+ -m $QEMU_MEM}${QEMU_USB:+ +usb}]"
 case "$result" in
 pass)
     echo "PASS $label in $((SECONDS - start))s"
@@ -676,6 +711,7 @@ screen)  echo "FAIL $label the screen does not show the colored boot log ($(cat 
 typing)  echo "FAIL $label the shell did not print these lines (count:text): ${typed[*]}" ;;
 command) echo "FAIL $label the shell command \`$bad\` did not do what it should $(cat "$log.screen" 2>/dev/null):" ;;
 reboot)  echo "FAIL $label \`reboot\` did not restart the machine (\"$ok_marker\" only once):" ;;
+oom)     echo "FAIL $label /bin/hog did not end with ENOMEM, or the shell stopped, or its pages did not come back ($(cat "$log.screen")):" ;;
 poweroff) echo "FAIL $label \`poweroff\` did not turn the machine off (QEMU still running, or exit status not 0):" ;;
 panic)   echo "FAIL $label the panic command did not panic with a backtrace (\"$panic_marker\", /$panic_bt_re/, \"$halted_marker\"):" ;;
 fault)   echo "FAIL $label \`panic fault\` did not bring up the crash screen (\"$crash_marker\"):" ;;

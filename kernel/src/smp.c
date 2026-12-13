@@ -304,7 +304,7 @@ void smp_self_test(char *line, size_t size) {
     if (old_page == 0 || new_page == 0) panic("SMP self-test: no memory");
     *(uint64_t *)phys_to_virt(old_page) = TEST_OLD;
     *(uint64_t *)phys_to_virt(new_page) = TEST_NEW;
-    vmm_map(&kernel_space, TEST_VIRT, old_page, VMM_WRITE);
+    if (!vmm_map(&kernel_space, TEST_VIRT, old_page, VMM_WRITE)) panic("SMP self-test: no memory");
 
     phase = PHASE_OLD;
     inside = readers_done = 0;
@@ -320,7 +320,7 @@ void smp_self_test(char *line, size_t size) {
     while (__atomic_load_n(&inside, __ATOMIC_SEQ_CST)) thread_yield();
     // ...and after the remap, every CPU must read the new one.
     vmm_unmap(&kernel_space, TEST_VIRT);
-    vmm_map(&kernel_space, TEST_VIRT, new_page, VMM_WRITE);
+    if (!vmm_map(&kernel_space, TEST_VIRT, new_page, VMM_WRITE)) panic("SMP self-test: no memory");
     __atomic_store_n(&phase, PHASE_NEW, __ATOMIC_SEQ_CST);
     wait_until(&cpus_new, online_mask, "read the new page");
 

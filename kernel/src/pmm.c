@@ -160,6 +160,13 @@ uint64_t pmm_alloc_page(void) {
     return phys;
 }
 
+uint64_t pmm_alloc_user_page(void) {
+    spin_lock(&lock);
+    uint64_t phys = free_pages > PMM_KERNEL_RESERVE ? alloc_page_locked() : 0;
+    spin_unlock(&lock);
+    return phys;
+}
+
 void pmm_free_page(uint64_t phys) {
     spin_lock(&lock);
     check_allocated("pmm_free_page", phys);

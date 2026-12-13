@@ -16,6 +16,13 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm);
 uint64_t pmm_alloc_page(void);
 void pmm_free_page(uint64_t phys);
 
+// A page for a user process (its memory and page tables): the same, but 0
+// once only PMM_KERNEL_RESERVE pages are left. Those stay for the kernel, so
+// that when programs have taken everything else it can still fail their
+// calls, kill them, print and start new ones. Freed with pmm_free_page.
+#define PMM_KERNEL_RESERVE 512 // 2 MiB
+uint64_t pmm_alloc_user_page(void);
+
 // `count` physically contiguous pages (for DMA buffers). Returns the first
 // page's address, or 0 if no run that long is free.
 uint64_t pmm_alloc_contiguous(size_t count);

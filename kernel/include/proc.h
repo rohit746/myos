@@ -29,6 +29,14 @@
 // kernel. With SMAP, any other kernel access to user memory page-faults;
 // with SMEP, so does running user code in ring 0.
 //
+// Out of memory: a process's pages and page tables come from
+// pmm_alloc_user_page(), which leaves PMM_KERNEL_RESERVE pages for the
+// kernel, so running out of memory never stops the kernel. A system call
+// that can't get memory fails with -ENOMEM and gives back what it took
+// (mmap, spawn). A fault that would need memory would kill the process
+// instead, but none does yet: every page is mapped when it is asked for.
+// Each process's memory, page tables included, is space.pages (`ps`).
+//
 // Programs: static ELF executables, loaded from files (process_exec; the
 // ones in the initramfs are built from user/), and a few flat test programs
 // built into the kernel (user_programs.S) that the self-test and the shell's

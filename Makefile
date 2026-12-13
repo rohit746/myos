@@ -10,7 +10,9 @@
 #   make test       boot the ISO headless under UEFI and BIOS (and once with an
 #                   xAPIC-only CPU), check the output and drive the shell
 #                   (under BIOS, through USB keyboards);
-#                   then check that `reboot` and `poweroff` work
+#                   then check that `reboot` and `poweroff` work, and that
+#                   on a 64 MiB machine /bin/hog, which takes all the memory
+#                   it can, fails with ENOMEM and gives it all back
 #   make test-crash headless check that the crash screen works (a kernel
 #                   that faults on purpose, and the shell's panic command):
 #                   backtraces name functions, a corrupt frame pointer or
@@ -232,6 +234,7 @@ test: $(ISO)
 	QEMU_CPU=max,-x2apic OVMF="$(OVMF)" scripts/boot-test.sh uefi boot $(ISO) $(BUILD)/test/uefi-xapic.log
 	OVMF="$(OVMF)" scripts/boot-test.sh uefi power $(ISO) $(BUILD)/test/power-uefi.log
 	scripts/boot-test.sh bios power $(ISO) $(BUILD)/test/power-bios.log
+	QEMU_MEM=64M scripts/boot-test.sh bios oom $(ISO) $(BUILD)/test/oom.log
 
 # A kernel that deliberately page-faults, built separately in build/crash.
 CRASH_MAKE := $(MAKE) BUILD=$(BUILD)/crash EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DMYOS_CRASH_TEST"

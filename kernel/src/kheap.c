@@ -121,17 +121,16 @@ static void unmap_pages(uintptr_t start, uintptr_t end) {
 static bool grow(uint64_t want) {
     uint64_t bytes = ALIGN_UP(want < GROW_MIN ? GROW_MIN : want, PAGE_SIZE);
     if (want > KHEAP_MAX_SIZE || bytes > KHEAP_BASE + KHEAP_MAX_SIZE - heap_end) return false;
-    // vmm_map() panics if it can't get a page table, so make sure the PMM has
-    // the pages plus the most tables they could need (PTs, PDs, a PDPT).
-    uint64_t pages = bytes / PAGE_SIZE;
-    if (pmm_get_stats().free_pages < pages + pages / 512 + pages / (512 * 512) + 5) return false;
     for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
         uint64_t phys = pmm_alloc_page();
+        if (phys && !vmm_map(&kernel_space, heap_end + off, phys, VMM_WRITE)) { // no memory for a page table
+            pmm_free_page(phys);
+            phys = 0;
+        }
         if (phys == 0) {
             unmap_pages(heap_end, heap_end + off);
             return false;
         }
-        vmm_map(&kernel_space, heap_end + off, phys, VMM_WRITE);
     }
     uintptr_t start = heap_end;
     memset((void *)start, KHEAP_POISON, bytes);

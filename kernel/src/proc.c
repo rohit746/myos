@@ -38,13 +38,16 @@ struct process *process_current(void) {
 static bool map_pages(struct process *p, uint64_t virt, uint64_t pages, const void *src, size_t size,
                       uint32_t flags) {
     for (uint64_t i = 0; i < pages; i++) {
-        uint64_t page = pmm_alloc_page();
+        uint64_t page = pmm_alloc_user_page();
         if (page) {
             uint8_t *dst = phys_to_virt(page);
             memset(dst, 0, PAGE_SIZE);
             size_t off = i * PAGE_SIZE;
             if (src && off < size) memcpy(dst, (const uint8_t *)src + off, size - off < PAGE_SIZE ? size - off : PAGE_SIZE);
-            vmm_map(&p->space, virt + off, page, flags);
+            if (!vmm_map(&p->space, virt + off, page, flags)) { // no memory for a page table
+                pmm_free_page(page);
+                page = 0;
+            }
         }
         if (page == 0) return false;
     }
@@ -233,7 +236,7 @@ int process_run(const char *path, char *const argv[], int *status) {
 static void process_main(void *arg) {
     struct process *p = arg;
     cli();
-    thread_current()->proc = p;
+    sched_set_proc(p);
     sched_set_cr3(p->space.pml4);
     enter_user(p->entry, p->user_rsp, p->arg);
 }
@@ -341,7 +344,7 @@ void process_exit(void) {
 
     // Back to the kernel's page tables, then free the process's. No other
     // CPU has them loaded: the process has just this one thread.
-    t->proc = NULL;
+    sched_set_proc(NULL);
     sched_set_cr3(kernel_space.pml4);
     vmm_space_destroy(&p->space);
 
