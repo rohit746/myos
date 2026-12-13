@@ -15,9 +15,7 @@ add a row for each, even if nothing changed.
 
 | Machine | CPU | Firmware | Boot mode | myos version | Result | Notes |
 |---------|-----|----------|-----------|--------------|--------|-------|
-| | | | | | | |
-
-No real machine has been recorded yet.
+| Getac rugged laptop (ACPI OEM `Getac_`; model not recorded) | 12th Gen Intel Core i7-1260P, 16 CPUs (x2APIC) | UEFI | UEFI (64-bit), presumed: the `via` line isn't in the photos | 22b6e61 | shell | Built-in keyboard (PS/2, set 2 translated). Two NVMe drives (1987:5021), both GPT, both EFI system partitions mounted under `/mnt`; `disk read` sector 0 is the protective MBR. `lspci -n`: 30 devices on 4 buses. `panic` names `cmd_panic`, `syscall_dispatch`, `syscall_entry`. `acpi` and `cpu`: 16 CPUs, all online; `threads` runs. I219-LM (8086:1a1e) found as eth0, link down, so DHCP is untried. No driver for the Realtek RTS522A card reader. `acpi` said "NMI on LINT1 of 24 CPUs" (the MADT has 24 NMI entries for 16 CPUs), fixed to count CPUs. [#4](https://github.com/rohit746/myos/issues/4) |
 
 How to fill in the columns:
 
@@ -71,9 +69,10 @@ emulate: the firmware, a device, or timing.
   keyboard is usually PS/2-compatible; if it doesn't type, try a USB
   keyboard and say so in the report.
 - **Network.** Only Intel Ethernet has a driver (the e1000 family: I217,
-  I218 and I219 on board, the 82574L on a card), and none of the on-board
-  ones has been tried yet, so a report that says what `net` shows is
-  especially welcome. Wi-Fi and Realtek cards don't work.
+  I218 and I219 on board, the 82574L on a card). An on-board I219-LM has
+  been found, but its link was down, so none has got an address on real
+  hardware yet: a report that says what `net` shows is especially welcome.
+  Wi-Fi and Realtek cards don't work.
 - **No serial port.** Most PCs have none, so the screen is the only output.
   Photograph the screen, especially the crash screen: its backtrace names
   the functions and can be turned into source lines with `llvm-symbolizer`

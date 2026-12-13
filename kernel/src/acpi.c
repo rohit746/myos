@@ -705,6 +705,21 @@ static const char *irq_mode(enum acpi_trigger t, enum acpi_polarity p) {
     return p == ACPI_ACTIVE_HIGH ? "level, active high" : "level, active low";
 }
 
+size_t acpi_lint_nmi_cpus(const struct acpi_cpu *cpus, size_t cpu_count, const struct acpi_lapic_nmi *nmis,
+                          size_t nmi_count, int lint) {
+    size_t n = 0;
+    for (size_t c = 0; c < cpu_count; c++) {
+        if (!cpus[c].enabled) continue;
+        for (size_t i = 0; i < nmi_count; i++) {
+            if (nmis[i].lint == lint && (nmis[i].uid == ACPI_ALL_CPUS || nmis[i].uid == cpus[c].uid)) {
+                n++;
+                break;
+            }
+        }
+    }
+    return n;
+}
+
 #define MAX_LISTED_CPUS 16
 
 void acpi_print_summary(void) {
@@ -739,17 +754,12 @@ void acpi_print_summary(void) {
     for (size_t i = 0; i < info.nmi_source_count; i++)
         kprintf("    NMI on GSI %u, %s\n", info.nmi_sources[i].gsi,
                 irq_mode(info.nmi_sources[i].trigger, info.nmi_sources[i].polarity));
-    // Real machines often list one LINT NMI per CPU; print one line per pin.
+    // Real machines often list one LINT NMI per CPU, and some list more
+    // entries than there are CPUs; print one line per pin.
     for (int lint = 0; lint < 2; lint++) {
-        size_t n = 0;
-        bool all = false;
-        for (size_t i = 0; i < info.lapic_nmi_count; i++) {
-            if (info.lapic_nmis[i].lint != lint) continue;
-            n++;
-            if (info.lapic_nmis[i].uid == ACPI_ALL_CPUS) all = true;
-        }
-        if (all) kprintf("    NMI on LINT%d of every CPU\n", lint);
-        else if (n) kprintf("    NMI on LINT%d of %lu CPU%s\n", lint, n, n == 1 ? "" : "s");
+        size_t n = acpi_lint_nmi_cpus(info.cpus, info.cpu_count, info.lapic_nmis, info.lapic_nmi_count, lint);
+        if (n == info.cpus_enabled) kprintf("    NMI on LINT%d of every CPU\n", lint);
+        else if (n) kprintf("    NMI on LINT%d of %lu of the %lu CPUs\n", lint, n, info.cpus_enabled);
     }
     if (info.pcat_compat) kprintf("    legacy 8259 PICs present (mask them before using the APICs)\n");
 

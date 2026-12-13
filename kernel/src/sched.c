@@ -554,8 +554,13 @@ static void demo_printer(void *arg) {
 static void demo_spinner(void *arg) {
     uint64_t end = clock_monotonic_ns() + DEMO_SPIN_MS * NS_PER_MS;
     while (clock_monotonic_ns() < end) pause();
-    kprintf("  spinner: spun %d ms without yielding; it was put back on the CPU %lu times\n", DEMO_SPIN_MS,
-            thread_current()->switches);
+    uint64_t preempted = thread_current()->switches - 1; // the first switch started it
+    if (preempted == 0)
+        kprintf("  spinner: spun %d ms without yielding; it had a CPU to itself, so it was never preempted\n",
+                DEMO_SPIN_MS);
+    else
+        kprintf("  spinner: spun %d ms without yielding; it was preempted %lu time%s\n", DEMO_SPIN_MS, preempted,
+                preempted == 1 ? "" : "s");
     __atomic_fetch_sub(&demo_running, 1, __ATOMIC_RELAXED);
 }
 
