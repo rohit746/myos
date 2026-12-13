@@ -168,3 +168,9 @@ void acpi_power_off(void);
 
 // Print the boot summary: tables, CPUs, I/O APICs, overrides, FADT details.
 void acpi_print_summary(void);
+
+// How many of the usable (enabled) CPUs in `cpus` have local APIC pin `lint`
+// wired to NMI by one of `nmis`. Firmware often lists more NMI entries than
+// there are CPUs, so the entries themselves can't be counted.
+size_t acpi_lint_nmi_cpus(const struct acpi_cpu *cpus, size_t cpu_count, const struct acpi_lapic_nmi *nmis,
+                          size_t nmi_count, int lint);
