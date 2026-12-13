@@ -156,7 +156,8 @@ while True:
     dns.sendto(reply, peer)
 PY
 servers=$!
-trap 'kill $servers 2>/dev/null' EXIT
+mondir= # set below if the monitor socket needs a short folder
+trap 'kill $servers 2>/dev/null; [[ -n $mondir ]] && rm -rf "$mondir"' EXIT
 for (( i = 0; i < 50; i++ )); do [[ -f "$log.ports" ]] && break; sleep 0.1; done
 read -r http_port dns_port < "$log.ports" || { echo "boot-test: the web and DNS servers did not start"; exit 2; }
 
@@ -288,6 +289,12 @@ mkdir -p "$(dirname "$log")"
 : > "$log"
 
 monitor="$log.mon"
+# A Unix socket path must be under 104 bytes (macOS; 108 on Linux), so a
+# deeply nested log gets its monitor socket in a short folder in /tmp.
+if (( $(printf %s "$monitor" | wc -c) >= 104 )); then
+    mondir=$(mktemp -d /tmp/myos-bt.XXXXXX) || exit 2
+    monitor="$mondir/mon"
+fi
 rm -f "$monitor" "$log.screen"
 
 # Fresh 1 MiB scratch disks (the layout block.h describes): one on its own
@@ -399,7 +406,7 @@ fi
 
 qemu-system-x86_64 "${args[@]}" 2>"$log.qemu" &
 qemu=$!
-trap 'kill $qemu $servers 2>/dev/null; wait $qemu 2>/dev/null; rm -f "$monitor"' EXIT
+trap 'kill $qemu $servers 2>/dev/null; wait $qemu 2>/dev/null; rm -f "$monitor"; [[ -n $mondir ]] && rm -rf "$mondir"' EXIT
 
 # Press keys through the QEMU monitor; each one is held for 100 ms. An
 # argument "=text" types the text (letters, digits, space and , . / - ! > ~ :);
