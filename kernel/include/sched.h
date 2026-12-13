@@ -77,7 +77,8 @@ struct thread {
     unsigned locks_held;     // entries in `held`
     const struct lock_dep *held[THREAD_LOCKS_MAX]; // spinlocks and mutexes, oldest first (sync.c)
     uint64_t cr3;            // its page tables: kernel_space's, or its process's
-    struct process *proc;    // the user process it runs, or NULL (proc.h)
+    struct process *proc;    // the user process it runs, or NULL (proc.h); set with sched_set_proc
+    uint64_t proc_pages;     // only in sched_snapshot()'s copies: its process's pages (vmm_space.pages)
 };
 
 // Turn the code that is running (kmain, on Limine's stack) into the thread
@@ -128,6 +129,11 @@ size_t sched_thread_count(void);
 // Copy up to `max` threads' details into `out` (the pointers inside are not
 // safe to follow). Returns how many were copied.
 size_t sched_snapshot(struct thread *out, size_t max);
+
+// Set the running thread's process (NULL: none). Under the scheduler's
+// lock, so that sched_snapshot() can read the process while it is set: it
+// is cleared before the process's memory and the process itself are freed.
+void sched_set_proc(struct process *p);
 
 // Keep other threads off the CPU until the matching preempt_enable().
 // Nests. Interrupts still come in. Fine to call before sched_init().

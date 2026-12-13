@@ -44,7 +44,7 @@ static int map_segment(struct vmm_space *space, const uint8_t *image, const Elf6
     for (uint64_t page = ALIGN_DOWN(ph->p_vaddr, PAGE_SIZE); page < end; page += PAGE_SIZE) {
         uint64_t phys;
         if (vmm_virt_to_phys(space, page, &phys)) return -ENOEXEC; // another segment has this page
-        phys = pmm_alloc_page();
+        phys = pmm_alloc_user_page();
         if (phys) {
             uint8_t *dst = phys_to_virt(phys);
             memset(dst, 0, PAGE_SIZE);
@@ -52,7 +52,10 @@ static int map_segment(struct vmm_space *space, const uint8_t *image, const Elf6
             uint64_t from = page > ph->p_vaddr ? page : ph->p_vaddr;
             uint64_t to = page + PAGE_SIZE < file_end ? page + PAGE_SIZE : file_end;
             if (from < to) memcpy(dst + (from - page), image + ph->p_offset + (from - ph->p_vaddr), to - from);
-            vmm_map(space, page, phys, flags);
+            if (!vmm_map(space, page, phys, flags)) { // no memory for a page table
+                pmm_free_page(phys);
+                phys = 0;
+            }
         }
         if (phys == 0) return -ENOMEM;
     }

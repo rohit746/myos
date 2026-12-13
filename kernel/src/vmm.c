@@ -81,24 +81,30 @@ static inline unsigned pt_index(uint64_t virt, int level) {
 
 static inline uint64_t level_size(int level) { return 1ull << (PAGE_SHIFT + 9 * (level - 1)); }
 
-static uint64_t alloc_table(void) {
-    uint64_t phys = pmm_alloc_page();
-    if (phys == 0) panic("vmm: out of memory for page tables");
+// A zeroed page for a table of `s`, or 0 if there is no memory. A user
+// space's tables stop at the kernel's reserve (pmm.h).
+static uint64_t alloc_table(struct vmm_space *s) {
+    uint64_t phys = s == &kernel_space ? pmm_alloc_page() : pmm_alloc_user_page();
+    if (phys == 0) return 0;
     memset(phys_to_virt(phys), 0, PAGE_SIZE);
     stats.table_pages++;
+    s->pages++;
     return phys;
 }
 
 // The entry that maps `virt` at `level` (1 = PT, 2 = PD, 3 = PDPT), creating
-// the tables above it when `create` is set. NULL if one is missing otherwise.
+// the tables above it when `create` is set. NULL if one is missing otherwise,
+// or there is no memory to create it.
 static uint64_t *walk(struct vmm_space *s, uint64_t virt, int level, bool create, bool user) {
     uint64_t *table = phys_to_virt(s->pml4);
     for (int l = 4; l > level; l--) {
         uint64_t *e = &table[pt_index(virt, l)];
         if (!(*e & PTE_PRESENT)) {
             if (!create) return NULL;
+            uint64_t phys = alloc_table(s);
+            if (phys == 0) return NULL;
             // Intermediate entries allow everything; the leaf decides.
-            *e = alloc_table() | PTE_PRESENT | PTE_WRITE;
+            *e = phys | PTE_PRESENT | PTE_WRITE;
         }
         if (*e & PTE_HUGE)
             panic("vmm: %p is inside a %s page", (void *)virt, l == 3 ? "1 GiB" : "2 MiB");
@@ -119,13 +125,17 @@ static uint64_t leaf_bits(uint32_t flags, int level) {
     return b;
 }
 
-static void set_leaf(struct vmm_space *s, uint64_t virt, uint64_t phys, int level, uint32_t flags) {
+// False if there is no memory for the tables.
+static bool set_leaf(struct vmm_space *s, uint64_t virt, uint64_t phys, int level, uint32_t flags) {
     uint64_t *e = walk(s, virt, level, true, flags & VMM_USER);
+    if (e == NULL) return false;
     if (*e & PTE_PRESENT) panic("vmm: %p is already mapped", (void *)virt);
     *e = phys | leaf_bits(flags, level);
     if (level == 3) stats.pages_1g++;
     else if (level == 2) stats.pages_2m++;
     else stats.pages_4k++;
+    s->pages++;
+    return true;
 }
 
 static bool is_active(struct vmm_space *s) { return (read_cr3() & PTE_ADDR) == s->pml4; }
@@ -136,20 +146,21 @@ static void map_range(struct vmm_space *s, uint64_t virt, uint64_t phys, uint64_
         int level = 1;
         if (have_1g_pages && ((virt | phys) & (SIZE_1G - 1)) == 0 && size >= SIZE_1G) level = 3;
         else if (((virt | phys) & (SIZE_2M - 1)) == 0 && size >= SIZE_2M) level = 2;
-        set_leaf(s, virt, phys, level, flags);
+        if (!set_leaf(s, virt, phys, level, flags)) panic("vmm: out of memory for the kernel's page tables");
         virt += level_size(level);
         phys += level_size(level);
         size -= level_size(level);
     }
 }
 
-void vmm_map(struct vmm_space *s, uint64_t virt, uint64_t phys, uint32_t flags) {
+bool vmm_map(struct vmm_space *s, uint64_t virt, uint64_t phys, uint32_t flags) {
     if ((virt | phys) & (PAGE_SIZE - 1))
         panic("vmm_map: %p -> %p is not page-aligned", (void *)virt, (void *)phys);
     // Not-present entries are never cached in the TLB, so no flush is needed.
     spin_lock(&vmm_lock);
-    set_leaf(s, virt, phys, 1, flags);
+    bool ok = set_leaf(s, virt, phys, 1, flags);
     spin_unlock(&vmm_lock);
+    return ok;
 }
 
 void vmm_unmap_range(struct vmm_space *s, uint64_t virt, uint64_t pages, uint64_t *phys) {
@@ -162,6 +173,7 @@ void vmm_unmap_range(struct vmm_space *s, uint64_t virt, uint64_t pages, uint64_
         phys[i] = *e & PTE_ADDR;
         *e = 0;
         stats.pages_4k--;
+        s->pages--;
     }
     spin_unlock(&vmm_lock);
     // Kernel mappings are in every space, whichever one is loaded. Stay on
@@ -179,13 +191,14 @@ void vmm_unmap(struct vmm_space *s, uint64_t virt) {
 
 
 bool vmm_space_create(struct vmm_space *s) {
-    uint64_t phys = pmm_alloc_page();
+    uint64_t phys = pmm_alloc_user_page();
     if (phys == 0) return false;
     uint64_t *pml4 = phys_to_virt(phys);
     uint64_t *kernel = phys_to_virt(kernel_space.pml4);
     memset(pml4, 0, KERNEL_HALF * sizeof *pml4);
     memcpy(pml4 + KERNEL_HALF, kernel + KERNEL_HALF, (512 - KERNEL_HALF) * sizeof *pml4);
     s->pml4 = phys;
+    s->pages = 1;
     spin_lock(&vmm_lock);
     stats.table_pages++;
     spin_unlock(&vmm_lock);
@@ -222,6 +235,7 @@ void vmm_space_destroy(struct vmm_space *s) {
     stats.table_pages--;
     spin_unlock(&vmm_lock);
     s->pml4 = 0;
+    s->pages = 0;
 }
 
 bool vmm_user_accessible(struct vmm_space *s, uint64_t virt, bool write) {
@@ -248,7 +262,8 @@ volatile void *vmm_map_mmio(uint64_t phys, uint64_t size) {
     mmio_next += end - start;
     spin_unlock(&vmm_lock);
     for (uint64_t p = start; p < end; p += PAGE_SIZE)
-        vmm_map(&kernel_space, virt + (p - start), p, VMM_WRITE | VMM_UC);
+        if (!vmm_map(&kernel_space, virt + (p - start), p, VMM_WRITE | VMM_UC))
+            panic("vmm_map_mmio: out of memory for page tables");
     return (volatile void *)(virt + (phys - start));
 }
 
@@ -358,7 +373,8 @@ void vmm_init(struct limine_memmap_response *mm, uint64_t kernel_phys, uint64_t 
     }
     program_pat();
 
-    kernel_space.pml4 = alloc_table();
+    kernel_space.pml4 = alloc_table(&kernel_space);
+    if (kernel_space.pml4 == 0) panic("vmm: out of memory for the kernel's page tables");
 
     // Limine writes its responses into the requests section; we only read them.
     map_kernel_section(requests_start, requests_end, VMM_WRITE);
@@ -372,7 +388,11 @@ void vmm_init(struct limine_memmap_response *mm, uint64_t kernel_phys, uint64_t 
     // made later, under any of them, lands in tables every space has.
     uint64_t *pml4 = phys_to_virt(kernel_space.pml4);
     for (int i = KERNEL_HALF; i < 512; i++)
-        if (!(pml4[i] & PTE_PRESENT)) pml4[i] = alloc_table() | PTE_PRESENT | PTE_WRITE;
+        if (!(pml4[i] & PTE_PRESENT)) {
+            uint64_t phys = alloc_table(&kernel_space);
+            if (phys == 0) panic("vmm: out of memory for the kernel's page tables");
+            pml4[i] = phys | PTE_PRESENT | PTE_WRITE;
+        }
 
     // Limine turns WP on; make sure it stays on so the kernel itself faults
     // when it writes to a read-only page.
@@ -482,7 +502,7 @@ void vmm_self_test(void) {
     uint64_t virt = ALIGN_UP((uint64_t)kernel_end, PAGE_SIZE) + PAGE_SIZE;
     uint64_t phys;
     if (vmm_virt_to_phys(&kernel_space, virt, &phys)) panic("vmm self-test: %p already mapped", (void *)virt);
-    vmm_map(&kernel_space, virt, page, VMM_WRITE);
+    if (!vmm_map(&kernel_space, virt, page, VMM_WRITE)) panic("vmm self-test: out of memory");
     expect_phys("new mapping", virt + 8, page + 8);
     volatile uint64_t *v = (volatile uint64_t *)virt;
     volatile uint64_t *h = phys_to_virt(page);

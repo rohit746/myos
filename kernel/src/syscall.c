@@ -276,10 +276,13 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
     if (prot != PROT_NONE) {
         uint32_t vflags = VMM_USER | (prot & PROT_WRITE ? VMM_WRITE : 0) | (prot & PROT_EXEC ? VMM_EXEC : 0);
         for (uint64_t done = 0; done < size; done += PAGE_SIZE) {
-            uint64_t page = pmm_alloc_page();
+            uint64_t page = pmm_alloc_user_page();
             if (page) {
                 memset(phys_to_virt(page), 0, PAGE_SIZE);
-                vmm_map(&p->space, start + done, page, vflags);
+                if (!vmm_map(&p->space, start + done, page, vflags)) { // no memory for a page table
+                    pmm_free_page(page);
+                    page = 0;
+                }
             }
             if (page == 0) {
                 // Give back what was mapped so far.

@@ -9,6 +9,7 @@
 #include <cpu.h>
 #include <kheap.h>
 #include <kprintf.h>
+#include <proc.h>
 #include <sched.h>
 #include <shell.h>
 #include <smp.h>
@@ -371,9 +372,19 @@ size_t sched_thread_count(void) { return __atomic_load_n(&thread_count, __ATOMIC
 size_t sched_snapshot(struct thread *out, size_t max) {
     uint64_t flags = lock_sched();
     size_t n = 0;
-    for (struct thread *t = all_threads; t && n < max; t = t->all_next) out[n++] = *t;
+    for (struct thread *t = all_threads; t && n < max; t = t->all_next) {
+        out[n] = *t;
+        // Changes under the VMM's lock, but a 64-bit load is never torn.
+        out[n++].proc_pages = t->proc ? __atomic_load_n(&t->proc->space.pages, __ATOMIC_RELAXED) : 0;
+    }
     unlock_sched(flags);
     return n;
+}
+
+void sched_set_proc(struct process *p) {
+    uint64_t flags = lock_sched();
+    this_cpu()->current->proc = p;
+    unlock_sched(flags);
 }
 
 void preempt_disable(void) {
@@ -527,10 +538,15 @@ static void cmd_ps(int argc, char **argv) {
     static struct thread snap[PS_MAX]; // too big for a 16 KiB stack
     static const char *const states[] = {"running", "ready", "blocked", "dead"};
     size_t n = sched_snapshot(snap, PS_MAX);
-    kprintf("  ID  STATE     CPU ms  SWITCHES  CPU  NAME\n"); // CPU: the one it is on, or was on last
-    for (size_t i = n; i-- > 0;) // oldest first
-        kprintf("%4lu  %-8s %7lu  %8lu  %3u  %s\n", snap[i].id, states[snap[i].state], snap[i].ticks * 1000 / TIMER_HZ,
-                snap[i].switches, snap[i].cpu, snap[i].name);
+    // CPU: the one it is on, or was on last. MEM: a process's memory, its
+    // page tables included (blank for a kernel thread).
+    kprintf("  ID  STATE     CPU ms  SWITCHES  CPU      MEM  NAME\n");
+    for (size_t i = n; i-- > 0;) { // oldest first
+        char mem[16] = "";
+        if (snap[i].proc) ksnprintf(mem, sizeof mem, "%luK", snap[i].proc_pages * PAGE_SIZE / 1024);
+        kprintf("%4lu  %-8s %7lu  %8lu  %3u  %7s  %s\n", snap[i].id, states[snap[i].state],
+                snap[i].ticks * 1000 / TIMER_HZ, snap[i].switches, snap[i].cpu, mem, snap[i].name);
+    }
     if (sched_thread_count() > n) kprintf("  ... and %lu more\n", sched_thread_count() - n);
 }
 

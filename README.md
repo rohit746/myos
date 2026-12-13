@@ -16,7 +16,7 @@ make user       # just the user programs (user/), into build/user
 make run        # boot in QEMU with UEFI; serial output goes to this terminal
 make run-bios   # boot in QEMU with legacy BIOS
 make debug      # QEMU waits for gdb: gdb build/kernel.elf -ex 'target remote :1234'
-make test       # headless boot test under UEFI and BIOS, driving the shell, then reboot and poweroff (what CI runs)
+make test       # headless boot test under UEFI and BIOS, driving the shell, then reboot and poweroff, and /bin/hog on 64 MiB (what CI runs)
 make test-crash # headless check that the crash screen and `panic` work
 make test-kernel # build a kernel with its unit tests (kernel/test/) and run them headless
 make test-net   # a script plays the LAN: the kernel must get an address by DHCP and answer ping
@@ -158,6 +158,7 @@ user/bin/sh.c           /bin/sh, the shell: line editor, history, runs programs 
 user/bin/echo.c         /bin/echo
 user/bin/cat.c          /bin/cat
 user/bin/crash.c        /bin/crash: writes to address 0, to show a crash only kills the program
+user/bin/hog.c          /bin/hog: takes memory until mmap fails, to show running out only fails the program
 user/bin/ping.c         /bin/ping: ICMP echo through a ping socket, with round-trip times
 user/bin/fetch.c        /bin/fetch: download a page over HTTP to stdout
 user/bin/host.c         /bin/host: look a name up in DNS
