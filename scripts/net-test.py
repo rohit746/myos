@@ -14,6 +14,9 @@ says it has that address, checks that it
   - answers pings (ICMP echo requests), with the same data
   - says "port unreachable" (ICMP) to a UDP datagram for a closed port
   - resets (TCP RST) a connection attempt to a closed port
+  - keeps the kernel heap in bounds when a bound port that nobody reads is
+    flooded with empty UDP datagrams (/bin/sink, typed through QEMU's
+    monitor, holds the port and shows `mem` before and after)
 
 UEFI with $OVMF set, legacy BIOS otherwise. Exits 0 on a pass; on a failure
 prints why and the kernel's serial log.
@@ -22,10 +25,12 @@ prints why and the kernel's serial log.
 import os
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 PEER_MAC = bytes.fromhex("020000000001")
@@ -34,6 +39,11 @@ GUEST_IP = bytes([192, 168, 77, 10])
 BROADCAST = b"\xff" * 6
 LEASE_S = 3600
 TIMEOUT_S = float(os.environ.get("NET_TIMEOUT", "90"))
+SINK_PORT = 7777
+FLOOD = 10000             # empty datagrams sent to the sink
+FLOOD_BATCH = 32          # at a time: fewer than an e1000 receive ring holds
+QUEUE_BYTES = 64 * 1024   # DGRAM_QUEUE_BYTES in kernel/src/socket.c
+HEAP_SLACK = 16 * 1024    # what else the kernel may allocate meanwhile
 
 
 def checksum(data):
@@ -164,7 +174,52 @@ class Peer:
         return match
 
 
-def run_checks(peer, log):
+def type_keys(monitor, text):
+    """Type `text` (lowercase letters, digits, spaces) and Enter through
+    QEMU's monitor."""
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(monitor)
+    for c in text:
+        s.sendall(b"sendkey " + (b"spc" if c == " " else c.encode()) + b"\n")
+        time.sleep(0.02)
+    s.sendall(b"sendkey ret\n")
+    time.sleep(0.2)
+    s.close()
+
+
+def wait_log(log, pattern, timeout, what, count=1, start=0):
+    """The matches of `pattern` in the log from offset `start`, once there
+    are `count` of them."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = re.findall(pattern, log()[start:])
+        if len(found) >= count:
+            return found
+        time.sleep(0.2)
+    raise AssertionError("no " + what)
+
+
+def ping(peer, gmac, seq, timeout=5):
+    """Send an echo request and check the reply; its round trip in seconds."""
+    data = bytes((seq * 7 + i) & 0xFF for i in range(56))
+    icmp = struct.pack("!BBHHH", 8, 0, 0, 0x4D59, seq) + data
+    icmp = icmp[:2] + struct.pack("!H", checksum(icmp)) + icmp[4:]
+    t0 = time.monotonic()
+    peer.link.send(eth(gmac, 0x0800, ip_packet(1, PEER_IP, GUEST_IP, icmp)))
+    f = peer.wait_for(peer.ip_from_guest(1), timeout, "echo reply to icmp_seq=%d" % seq)
+    ip = f[14:]
+    hlen = (ip[0] & 15) * 4
+    reply = ip[hlen : struct.unpack("!H", ip[2:4])[0]]
+    if checksum(ip[:hlen]) != 0 or checksum(reply) != 0:
+        raise AssertionError("a bad checksum on the echo reply")
+    if reply[0] != 0 or reply[4:8] != struct.pack("!HH", 0x4D59, seq) or reply[8:] != data:
+        raise AssertionError("a wrong echo reply: " + reply.hex())
+    if ip[16:20] != PEER_IP or f[0:6] != PEER_MAC:
+        raise AssertionError("the echo reply went to the wrong place")
+    return time.monotonic() - t0
+
+
+def run_checks(peer, log, monitor):
     deadline = time.monotonic() + TIMEOUT_S
     # DHCP, until the kernel says it has the address.
     while not (peer.bound and "192.168.77.10/24 from DHCP server 192.168.77.1" in log()):
@@ -185,22 +240,7 @@ def run_checks(peer, log):
 
     # Ping.
     for seq in range(1, 4):
-        data = bytes((seq * 7 + i) & 0xFF for i in range(56))
-        icmp = struct.pack("!BBHHH", 8, 0, 0, 0x4D59, seq) + data
-        icmp = icmp[:2] + struct.pack("!H", checksum(icmp)) + icmp[4:]
-        t0 = time.monotonic()
-        peer.link.send(eth(gmac, 0x0800, ip_packet(1, PEER_IP, GUEST_IP, icmp)))
-        f = peer.wait_for(peer.ip_from_guest(1), 5, "echo reply to icmp_seq=%d" % seq)
-        ip = f[14:]
-        hlen = (ip[0] & 15) * 4
-        reply = ip[hlen : struct.unpack("!H", ip[2:4])[0]]
-        if checksum(ip[:hlen]) != 0 or checksum(reply) != 0:
-            raise AssertionError("a bad checksum on the echo reply")
-        if reply[0] != 0 or reply[4:8] != struct.pack("!HH", 0x4D59, seq) or reply[8:] != data:
-            raise AssertionError("a wrong echo reply: " + reply.hex())
-        if ip[16:20] != PEER_IP or f[0:6] != PEER_MAC:
-            raise AssertionError("the echo reply went to the wrong place")
-        print("  ping: reply to icmp_seq=%d in %.3f ms" % (seq, (time.monotonic() - t0) * 1000))
+        print("  ping: reply to icmp_seq=%d in %.3f ms" % (seq, ping(peer, gmac, seq) * 1000))
 
     # A closed UDP port.
     peer.link.send(eth(gmac, 0x0800, udp_packet(PEER_IP, GUEST_IP, 40000, 9, b"anyone there?")))
@@ -222,6 +262,31 @@ def run_checks(peer, log):
         raise AssertionError("not a RST+ACK for the SYN: " + tcp[:20].hex())
     print("  TCP to closed port 80: reset")
 
+    # A flood of empty datagrams to a bound port that nobody reads. Each one
+    # costs the kernel a queue entry, so the queue limit must count them.
+    wait_log(log, r"myos> ", 30, "shell prompt")
+    start = len(log())
+    type_keys(monitor, "sink %d" % SINK_PORT)
+    wait_log(log, r"sink: UDP port %d bound" % SINK_PORT, 10, "word from sink that it bound its port", start=start)
+    # In batches, each followed by a ping: the kernel takes frames in order,
+    # so once the ping is answered it has seen the batch. All at once, they
+    # would overrun the card's receive ring and most would never arrive.
+    empty = eth(gmac, 0x0800, udp_packet(PEER_IP, GUEST_IP, 40002, SINK_PORT, b""))
+    for seq, sent in enumerate(range(0, FLOOD, FLOOD_BATCH), 4):
+        for _ in range(min(FLOOD_BATCH, FLOOD - sent)):
+            peer.link.send(empty)
+        ping(peer, gmac, seq)
+    type_keys(monitor, "")
+    heaps = wait_log(log, r"heap: .*?(\d+) bytes in \d+ allocations", 10, "`mem` from sink after the flood",
+                     count=2, start=start)
+    grew = int(heaps[1]) - int(heaps[0])
+    if grew > QUEUE_BYTES + HEAP_SLACK:
+        raise AssertionError("%d empty datagrams to an unread port took %d bytes of kernel heap, past the "
+                             "socket's %d-byte queue" % (FLOOD, grew, QUEUE_BYTES))
+    if grew < QUEUE_BYTES // 2:
+        raise AssertionError("the flood never filled the queue: the heap grew by %d bytes" % grew)
+    print("  %d empty UDP datagrams to unread port %d: heap grew by %d bytes" % (FLOOD, SINK_PORT, grew))
+
 
 def main():
     iso, logpath = sys.argv[1], sys.argv[2]
@@ -233,8 +298,11 @@ def main():
     server.bind(("127.0.0.1", 0))
     server.listen(1)
     port = server.getsockname()[1]
+    mondir = tempfile.mkdtemp(prefix="myos-net")  # a socket path must be short
+    monitor = os.path.join(mondir, "mon")
     args = ["qemu-system-x86_64", "-M", "q35", "-m", "512M", "-cpu", "max", "-smp", "2", "-vga", "std",
             "-display", "none", "-serial", "file:" + logpath, "-no-reboot", "-cdrom", iso,
+            "-monitor", "unix:%s,server=on,wait=off" % monitor,
             "-netdev", "socket,id=lan,connect=127.0.0.1:%d" % port, "-device", "%s,netdev=lan" % card]
     ovmf = os.environ.get("OVMF")
     if ovmf:
@@ -251,7 +319,7 @@ def main():
     try:
         server.settimeout(30)
         conn, _ = server.accept()
-        run_checks(Peer(Link(conn)), log)
+        run_checks(Peer(Link(conn)), log, monitor)
         ok = not re.search(r"KERNEL PANIC|CPU EXCEPTION|unhandled interrupt", log())
         if not ok:
             print("FAIL %s the kernel crashed:" % label)
@@ -260,6 +328,7 @@ def main():
     finally:
         qemu.kill()
         _, err = qemu.communicate()
+        shutil.rmtree(mondir, ignore_errors=True)
     if ok:
         print("PASS %s in %ds" % (label, time.monotonic() - t0))
         return 0

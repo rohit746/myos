@@ -30,7 +30,7 @@
 #include <time.h>
 #include <vfs.h>
 
-#define DGRAM_QUEUE_BYTES (64 * 1024) // datagrams waiting on one socket, at most
+#define DGRAM_QUEUE_BYTES (64 * 1024) // datagrams waiting on one socket, at most (with their headers)
 #define EPHEMERAL_FIRST   49152       // ports picked for sockets that didn't bind one
 #define STREAM_CHUNK      1024        // bytes moved through the kernel stack at a time
 
@@ -54,7 +54,7 @@ struct socket {
     uint64_t rcvtimeo_ns, sndtimeo_ns; // 0: wait as long as it takes
     int error;                      // from an ICMP error, for the next call
     struct dgram *rx_head, *rx_tail;
-    size_t rx_bytes;
+    size_t rx_bytes;                // of the queue's struct dgrams, headers included
     struct tcp_conn *tcp;           // once connect() is called
 };
 
@@ -101,8 +101,10 @@ static const struct vnode_ops socket_ops = {.fs_name = "sockfs", .release = rele
 // From the IP layer (net_lock held)
 // ---------------------------------------------------------------------------
 
+// A datagram costs its header as well as its data, so that empty ones fill
+// the queue too.
 static void enqueue(struct socket *s, uint32_t src, uint16_t sport, const uint8_t *data, size_t len) {
-    if (s->rx_bytes + len > DGRAM_QUEUE_BYTES) return; // full: dropped
+    if (s->rx_bytes + sizeof(struct dgram) + len > DGRAM_QUEUE_BYTES) return; // full: dropped
     struct dgram *d = kmalloc(sizeof *d + len);
     if (d == NULL) return;
     *d = (struct dgram){.src = src, .sport = sport, .len = len};
@@ -110,7 +112,7 @@ static void enqueue(struct socket *s, uint32_t src, uint16_t sport, const uint8_
     if (s->rx_tail) s->rx_tail->next = d;
     else s->rx_head = d;
     s->rx_tail = d;
-    s->rx_bytes += len;
+    s->rx_bytes += sizeof *d + len;
     net_notify();
 }
 
@@ -400,7 +402,7 @@ static int64_t recv_on(struct socket *s, uint64_t buf, uint64_t len, bool dont_w
     if (d) {
         s->rx_head = d->next;
         if (s->rx_head == NULL) s->rx_tail = NULL;
-        s->rx_bytes -= d->len;
+        s->rx_bytes -= sizeof *d + d->len;
     }
     mutex_unlock(&net_lock);
     if (d == NULL) return err;
