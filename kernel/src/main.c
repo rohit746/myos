@@ -306,9 +306,9 @@ void kmain(void) {
               (mem.total_pages - mem.free_pages) * PAGE_SIZE / 1024,
               mem.free_pages * PAGE_SIZE / (1024 * 1024));
     ok(line);
-
-    pmm_self_test(memmap_request.response);
-    ok("page allocator self-test passed (pages allocated, written, checked and freed)");
+#ifdef MYOS_KTEST
+    ktest_pmm_at_init = mem;
+#endif
 
     struct limine_executable_address_response *exe = executable_address_request.response;
     if (exe == NULL) panic("bootloader did not provide the kernel's physical address");
@@ -318,19 +318,9 @@ void kmain(void) {
               vm.pages_1g, vm.pages_2m, vm.pages_4k, vm.table_pages * PAGE_SIZE / 1024);
     ok(line);
 
-    vmm_self_test();
-    ok(vm.nx ? "paging self-test passed (map/unmap; .text, .rodata read-only; .data no-execute)"
-             : "paging self-test passed (map/unmap; .text, .rodata read-only; CPU has no NX)");
-
     kheap_init();
     ksnprintf(line, sizeof line, "kernel heap at %p (grows on demand, up to %lu GiB)", (void *)KHEAP_BASE,
               KHEAP_MAX_SIZE >> 30);
-    ok(line);
-
-    kheap_self_test();
-    struct kheap_stats heap = kheap_get_stats();
-    ksnprintf(line, sizeof line, "heap self-test passed (%lu allocations and %lu frees, no leaks, %lu KiB mapped)",
-              heap.total_allocs, heap.total_frees, heap.heap_bytes / 1024);
     ok(line);
 
     if (have_screen && !console_use_shadow_buffer())
@@ -386,33 +376,17 @@ void kmain(void) {
     timer_self_test(line, sizeof line);
     if (line[0]) ok(line);
 
-    sched_self_test(line, sizeof line);
-    ok(line);
-
-    sync_self_test(line, sizeof line);
-    ok(line);
-
-    smp_self_test(line, sizeof line);
-    ok(line);
-
     pci_init(line, sizeof line);
     if (pci_device_count()) ok(line);
-    else warn_line(line);
-
-    if (pci_self_test(line, sizeof line)) ok(line);
     else warn_line(line);
 
     if (!partition_scan(line, sizeof line)) warn_line(line);
     else if (line[0]) ok(line);
 
-    if (!block_self_test(line, sizeof line)) warn_line(line);
-    else if (line[0]) ok(line);
+    block_list_disks();
 
     vfs_init();
     ok("VFS: tmpfs mounted on /, devfs on /dev (console, null, zero)");
-
-    vfs_self_test(line, sizeof line);
-    ok(line);
 
     struct limine_file *initramfs = find_initramfs();
     if (initramfs == NULL) warn_line("initramfs: no module called \"initramfs\" (limine.conf); / is empty");
@@ -426,9 +400,6 @@ void kmain(void) {
     // the background.
     if (net_start(line, sizeof line)) ok(line);
     else kprintf("  %s\n", line);
-
-    process_self_test(line, sizeof line);
-    ok(line);
 
     if (have_screen) {
         struct console_info con = console_get_info();
@@ -470,6 +441,10 @@ void kmain(void) {
 
 #ifdef MYOS_KTEST
     // `make test-kernel`: run every KTEST and exit QEMU with the result.
+    // They need what boot started: threads on every CPU, the VFS, processes.
+    ktest_memmap = memmap_request.response;
+    ktest_kernel_phys = executable_address_request.response->physical_base;
+    ktest_kernel_virt = executable_address_request.response->virtual_base;
     ktest_run_all();
 #endif
 

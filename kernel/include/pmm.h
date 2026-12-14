@@ -45,7 +45,3 @@ struct pmm_stats {
 };
 
 struct pmm_stats pmm_get_stats(void);
-
-// Boot self-test: allocate thousands of pages, fill them with patterns,
-// check them, free them and check the free count comes back. Panics on failure.
-void pmm_self_test(struct limine_memmap_response *memmap);

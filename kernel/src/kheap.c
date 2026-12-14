@@ -35,7 +35,6 @@
 #define MAX_ALIGN   (2ull << 20)
 #define REDZONE_MIN 16                       // bytes of redzone at least
 #define GROW_MIN    (64 * 1024)              // grow by at least this much
-#define TRIM_MIN    (256 * 1024)             // give back the top once this much is free
 
 struct block {
     uint64_t size;      // the whole block, header included; a multiple of 16
@@ -153,7 +152,7 @@ static bool grow(uint64_t want) {
 static void trim(void) {
     if (top == NULL || top->magic != MAGIC_FREE) return;
     uintptr_t keep = ALIGN_UP((uintptr_t)top + MIN_BLOCK, PAGE_SIZE);
-    if (heap_end - keep < TRIM_MIN) return;
+    if (heap_end - keep < KHEAP_TRIM_MIN) return;
     unmap_pages(keep, heap_end);
     stats.heap_bytes -= heap_end - keep;
     stats.free_bytes -= heap_end - keep;
@@ -472,173 +471,4 @@ static void check_locked(void) {
         free_count != stats.free_blocks || heap_end - KHEAP_BASE != stats.heap_bytes)
         panic("kheap_check: stats disagree with the heap (used %lu/%lu, live %lu/%lu, free %lu/%lu)", used,
               stats.used_bytes, live, stats.allocations, free_bytes, stats.free_bytes);
-}
-
-// ---------------------------------------------------------------------------
-// Boot self-test (moves into a KTEST once the test framework exists).
-// ---------------------------------------------------------------------------
-
-#define STRESS_SLOTS 512
-#define STRESS_OPS   30000
-
-static uint64_t rng_state = 0x243f6a8885a308d3ull;
-static uint64_t rng(void) { // xorshift64*
-    rng_state ^= rng_state >> 12;
-    rng_state ^= rng_state << 25;
-    rng_state ^= rng_state >> 27;
-    return rng_state * 0x2545f4914f6cdd1dull;
-}
-
-static inline uint8_t fill_byte(uint64_t seed, size_t i) { return (uint8_t)(seed + i * 131 + (i >> 9)); }
-
-static void fill(void *p, size_t n, uint64_t seed) {
-    uint8_t *b = p;
-    for (size_t i = 0; i < n; i++) b[i] = fill_byte(seed, i);
-}
-
-static void expect_fill(const char *what, const void *p, size_t n, uint64_t seed) {
-    const uint8_t *b = p;
-    for (size_t i = 0; i < n; i++)
-        if (b[i] != fill_byte(seed, i))
-            panic("heap self-test: %s %p byte %lu is 0x%02x, expected 0x%02x", what, p, (uint64_t)i, b[i],
-                  fill_byte(seed, i));
-}
-
-// A size: mostly small, sometimes a few pages, now and then hundreds of KiB.
-static size_t random_size(void) {
-    uint64_t r = rng() % 100;
-    if (r < 70) return 1 + rng() % 128;
-    if (r < 90) return 129 + rng() % 1920;
-    if (r < 98) return 2048 + rng() % (30 * 1024);
-    return 32 * 1024 + rng() % (480 * 1024);
-}
-
-static struct { void *p; size_t size; uint64_t seed; } slots[STRESS_SLOTS];
-
-void kheap_self_test(void) {
-    const struct pmm_stats pmm0 = pmm_get_stats();
-    const struct vmm_stats vmm0 = vmm_get_stats();
-    const struct kheap_stats h0 = kheap_get_stats();
-
-    // Edge cases.
-    if (kmalloc(0) != NULL) panic("heap self-test: kmalloc(0) did not return NULL");
-    kfree(NULL);
-    if (kmalloc(KHEAP_MAX_SIZE + 1) != NULL) panic("heap self-test: kmalloc(64 GiB + 1) succeeded");
-    if (kcalloc(SIZE_MAX / 2, 4) != NULL) panic("heap self-test: kcalloc overflow not caught");
-    uint8_t *z = kcalloc(100, 7);
-    if (z == NULL || (uintptr_t)z % 16) panic("heap self-test: kcalloc returned %p", z);
-    if (find_not(z, 700, 0)) panic("heap self-test: kcalloc memory is not zeroed");
-    uint8_t *one = kmalloc(1);
-    if (one == NULL || (uintptr_t)one % 16) panic("heap self-test: kmalloc(1) returned %p", one);
-    if (one[0] != KHEAP_POISON) panic("heap self-test: new memory is 0x%02x, not poison", one[0]);
-    kfree(one);
-    kfree(z);
-
-    // Alignment.
-    static const size_t aligns[] = {16, 64, 256, 4096, 65536, 2 << 20};
-    void *al[sizeof aligns / sizeof aligns[0]];
-    for (size_t i = 0; i < sizeof aligns / sizeof aligns[0]; i++) {
-        size_t n = 4096 + i * 100;
-        al[i] = kmalloc_aligned(n, aligns[i]);
-        if (al[i] == NULL || (uintptr_t)al[i] % aligns[i])
-            panic("heap self-test: kmalloc_aligned(%lu, %lu) returned %p", (uint64_t)n, (uint64_t)aligns[i], al[i]);
-        fill(al[i], n, i);
-    }
-    for (size_t i = 0; i < sizeof aligns / sizeof aligns[0]; i++) expect_fill("aligned block", al[i], 4096 + i * 100, i);
-    for (size_t i = 0; i < sizeof aligns / sizeof aligns[0]; i++) kfree(al[i]);
-    kheap_check();
-
-    // A large block, many pages, every byte distinct per offset: two pages
-    // mapped to the same frame would show up as a mismatch.
-    const size_t big = (4 << 20) + 123;
-    uint8_t *b = kmalloc(big);
-    if (b == NULL) panic("heap self-test: kmalloc(4 MiB) failed");
-    fill(b, big, 99);
-    expect_fill("4 MiB block", b, big, 99);
-    for (size_t off = 0; off < big; off += PAGE_SIZE) {
-        uint64_t phys;
-        if (!vmm_virt_to_phys(&kernel_space, (uint64_t)(b + off), &phys))
-            panic("heap self-test: 4 MiB block page %p is not mapped", b + off);
-    }
-
-    // krealloc: grow (moves), shrink (in place), and the NULL / 0 cases.
-    uint8_t *r = krealloc(NULL, 100);
-    fill(r, 100, 7);
-    r = krealloc(r, 10000);
-    if (r == NULL) panic("heap self-test: krealloc grow failed");
-    expect_fill("krealloc'd block", r, 100, 7);
-    fill(r, 10000, 8);
-    uint8_t *s = krealloc(r, 50);
-    if (s != r) panic("heap self-test: krealloc shrink moved the block");
-    expect_fill("shrunk block", s, 50, 8);
-    if (krealloc(s, 0) != NULL) panic("heap self-test: krealloc(p, 0) did not return NULL");
-    kfree(b);
-    kheap_check();
-
-    // Random sequence: allocate, check, resize and free blocks of mixed sizes.
-    uint64_t live = 0, live_bytes = 0;
-    for (uint64_t op = 0; op < STRESS_OPS; op++) {
-        size_t i = rng() % STRESS_SLOTS;
-        if (slots[i].p == NULL) {
-            size_t n = random_size();
-            uint64_t kind = rng() % 16;
-            void *p = kind == 0 ? kmalloc_aligned(n, 1ull << (4 + rng() % 9)) : kind == 1 ? kcalloc(1, n) : kmalloc(n);
-            if (p == NULL) panic("heap self-test: out of memory allocating %lu bytes at op %lu", (uint64_t)n, op);
-            if (kind == 1 && find_not(p, n, 0)) panic("heap self-test: kcalloc memory is not zeroed");
-            slots[i].p = p;
-            slots[i].size = n;
-            slots[i].seed = rng();
-            fill(p, n, slots[i].seed);
-            live++;
-            live_bytes += n;
-        } else if (rng() % 4 == 0) {
-            size_t n = random_size();
-            void *p = krealloc(slots[i].p, n);
-            if (p == NULL) panic("heap self-test: krealloc to %lu bytes failed at op %lu", (uint64_t)n, op);
-            expect_fill("krealloc'd block", p, n < slots[i].size ? n : slots[i].size, slots[i].seed);
-            live_bytes += n - slots[i].size;
-            slots[i].p = p;
-            slots[i].size = n;
-            slots[i].seed = rng();
-            fill(p, n, slots[i].seed);
-        } else {
-            expect_fill("block", slots[i].p, slots[i].size, slots[i].seed);
-            kfree(slots[i].p);
-            slots[i].p = NULL;
-            live--;
-            live_bytes -= slots[i].size;
-        }
-        if (op % 1024 == 0) {
-            kheap_check();
-            if (stats.allocations != h0.allocations + live || stats.used_bytes != h0.used_bytes + live_bytes)
-                panic("heap self-test: heap counts %lu blocks / %lu bytes, test has %lu / %lu", stats.allocations,
-                      stats.used_bytes, live, live_bytes);
-        }
-    }
-    for (size_t i = 0; i < STRESS_SLOTS; i++) {
-        if (slots[i].p == NULL) continue;
-        expect_fill("block", slots[i].p, slots[i].size, slots[i].seed);
-        kfree(slots[i].p);
-        slots[i].p = NULL;
-    }
-    kheap_check();
-
-    // No leaks: the heap is back to where it was, and is a single free block.
-    struct kheap_stats h = kheap_get_stats();
-    if (h.allocations != h0.allocations || h.used_bytes != h0.used_bytes)
-        panic("heap self-test: %lu allocations (%lu bytes) left over", h.allocations - h0.allocations,
-              h.used_bytes - h0.used_bytes);
-    if (h0.allocations == 0 && (h.free_blocks != 1 || h.free_bytes != h.heap_bytes))
-        panic("heap self-test: empty heap is %lu free blocks, %lu of %lu bytes free", h.free_blocks, h.free_bytes,
-              h.heap_bytes);
-    if (h.heap_bytes >= TRIM_MIN + PAGE_SIZE)
-        panic("heap self-test: %lu KiB still mapped after freeing everything", h.heap_bytes / 1024);
-    // Every page the PMM lost is mapped in the heap or holds a new page table.
-    uint64_t pages_gone = pmm0.free_pages - pmm_get_stats().free_pages;
-    uint64_t pages_kept = (h.heap_bytes - h0.heap_bytes) / PAGE_SIZE + (vmm_get_stats().table_pages - vmm0.table_pages);
-    if (pages_gone != pages_kept)
-        panic("heap self-test: PMM is down %lu pages, heap and page tables account for %lu", pages_gone, pages_kept);
-    if (h.total_allocs - h0.total_allocs != h.total_frees - h0.total_frees)
-        panic("heap self-test: %lu allocations but %lu frees", h.total_allocs - h0.total_allocs,
-              h.total_frees - h0.total_frees);
 }

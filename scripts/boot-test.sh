@@ -5,22 +5,15 @@
 #
 #   boot   pass when the kernel reports it's up, ACPI found all the CPUs QEMU
 #          was given and all of them came online, a PIT IRQ came in through
-#          the I/O APIC, the timer tick ran at the calibrated rate, the
-#          scheduler preempted threads that never yield and spread them over
-#          the CPUs, threads contending on locks got exact counts (and the
-#          lock debug checks fired), a kernel page remapped while every CPU
-#          read it was never read stale (TLB shootdown), PCI enumeration found devices
-#          through ECAM and QEMU's edu and igb devices raised an MSI and an
-#          MSI-X (igb sits behind a PCIe root port, so the scan has to go
-#          through a bridge), the AHCI driver found a scratch disk on a
-#          second AHCI controller and the NVMe driver one on QEMU's NVMe
-#          controller, and the disk self-test read both and wrote to them
-#          (checked again in the image files once QEMU is gone), the
+#          the I/O APIC, the timer tick ran at the calibrated rate (the boot
+#          checks of the machine; the kernel's logic is tested by KTESTs,
+#          `make test-kernel`), PCI enumeration found devices through ECAM,
+#          the AHCI driver found a scratch disk on a second AHCI controller
+#          and the NVMe driver one on QEMU's NVMe controller, the
 #          partition tables of a copy of the ISO (MBR, as on a USB stick)
 #          and of a GPT disk were read and the FAT12 EFI partition and a
-#          FAT32 partition mounted on /mnt, the VFS passed its self-test
-#          and the initramfs was unpacked into /, user programs passed their
-#          self-test in ring 3, the PS/2 keyboard is ready, and /bin/init
+#          FAT32 partition mounted on /mnt, the initramfs was unpacked
+#          into /, the PS/2 keyboard is ready, and /bin/init
 #          was loaded from the initramfs, passed its libc self-test (files,
 #          child processes, ...) and started the user-space shell, /bin/sh;
 #          a screendump shows the green "[ ok ]" text the escape codes ask
@@ -30,10 +23,11 @@
 #          every command prints what it should (kernel commands through the
 #          shell; `ls` and `cat` show files from the initramfs; `user hello`
 #          prints from ring 3, `lspci` finds the device behind the bridge,
-#          `lspci -n` prints as Linux's does, `lspci -v` shows the MSI-X
-#          the self-test turned on, `disk` lists the disks, `disk read`
+#          `lspci -n` prints as Linux's does, `lspci -v` shows the igb's
+#          MSI-X capability, `disk` lists the disks, `disk read`
 #          prints their first sectors and `disk test` writes one on each and
-#          puts it back, `disk` lists the partitions, `mount` the FAT
+#          puts it back (the image files are checked once QEMU is gone),
+#          `disk` lists the partitions, `mount` the FAT
 #          filesystems, `ls`, `stat`, `cat` and `crc32` read files and
 #          directories on both (long names, any case, multi-cluster files and
 #          directories), `>`, `>>`, `mkdir` and `rm` create, append to and
@@ -97,22 +91,16 @@ ok_marker="Kernel is up."
 smp=4 # CPUs QEMU gets; the ACPI summary must list them all
 cpus_marker="cpus:   $smp,"
 smp_marker="SMP: $smp CPUs online"
-tlb_marker="TLB shootdown self-test passed"
 irq_marker="IRQ self-test passed"
 timer_marker="timer self-test passed"
-sched_marker="scheduler self-test passed"
-sync_marker="sync self-test passed"
 pci_marker="config space through ECAM"
-msi_marker="edu: BAR mapped, MSI on vector 0x"
-msix_marker="igb: MSI-X on vector 0x"
-disk_marker="disk self-test passed ("
-disk_markers=("sda: read sectors 1-300, wrote" "nvme0n1: read sectors 1-300, wrote") # both in that line
-vfs_marker="VFS self-test passed"
+# The boot log's list of disks (extended regexes).
+disk_markers=("^  sda +1\.0 MiB +2048 sectors of 512 bytes +QEMU HARDDISK +\(AHCI "
+              "^  nvme0n1 +1\.0 MiB +2048 sectors of 512 bytes +QEMU NVMe Ctrl +\(NVMe ")
 part_marker="partitions: sdb MBR (4), sdc GPT (1)"
 fat_marker="FAT12 on /mnt/sdb2, FAT32 on /mnt/sdc1"
 initramfs_marker="initramfs: unpacked"
 syscall_marker="system calls via syscall/sysret"
-user_marker="user mode self-test passed"
 net_marker="network: eth0 10.0.2.15/24 from DHCP server 10.0.2.2, gateway 10.0.2.2, DNS 10.0.2.3"
 init_marker="init: libc self-test passed"
 sh_marker="init: started /bin/sh"
@@ -204,7 +192,7 @@ outputs=("^  reboot +restart the machine"
          "^threads: 4 threads ran and exited"
          "^01:00\.0 Ethernet controller \[0200\]: 8086:10c9 \(rev 01\)"
          "^00:1f\.2 0106: 8086:2922 \(rev 02\)"
-         "Capabilities: \[70\] MSI-X: Enable\+ Count=10 Masked-"
+         "Capabilities: \[70\] MSI-X: Enable- Count=10 Masked-"
          "^sda +1\.0 MiB +2048 sectors of 512 bytes +QEMU HARDDISK +\(AHCI [0-9a-f:.]+ port 0\)"
          "^nvme0n1 +1\.0 MiB +2048 sectors of 512 bytes +QEMU NVMe Ctrl +\(NVMe [0-9a-f:.]+ namespace 1\)"
          "^00000000  6d 79 6f 73 20 74 65 73  74 20 64 69 73 6b 3a 20  \|myos test disk: \|"
@@ -308,18 +296,9 @@ rm -f "$monitor" "$log.screen"
 # whose sector 0 says "nvme" after the marker, so `disk read` tells them apart.
 disk="$log.disk"
 nvme_disk="$log.nvme"
-make_disk() {
-    python3 -I - "$1" "$2" <<'PY'
-import struct, sys
-magic = b"myos test disk: the boot self-test writes to it\n" + sys.argv[2].encode()
-with open(sys.argv[1], "wb") as f:
-    f.write(magic.ljust(512, b"\0"))
-    for s in range(1, 2048):
-        f.write(struct.pack("<128I", *[s * 128 + i for i in range(128)]))
-PY
-}
-make_disk "$disk" ""
-make_disk "$nvme_disk" $'nvme\n'
+scratch_disk() { python3 -I "$(dirname "$0")/scratch-disk.py" "$@"; }
+scratch_disk make "$disk" || exit 2
+scratch_disk make "$nvme_disk" $'nvme\n' || exit 2
 
 # A 48 MiB disk with a GPT and one partition (sectors 2048-98270, "myos
 # test"), formatted FAT32 with mtools (512-byte clusters, so files and
@@ -378,20 +357,9 @@ check_fat_disk() {
 }
 make_fat_disk "$fat_disk" || { echo "boot-test: could not make the FAT32 disk (mtools installed?)"; exit 2; }
 
-# Check a disk image after QEMU has gone: the self-test's sectors 1000-1007
-# hold the inverted pattern, and their neighbours and sector 2000 (which
-# `disk test` wrote and restored) the original one.
-check_disk() {
-    python3 -I - "$1" <<'PY'
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def ok(s, inverted):
-    want = [(~(s * 128 + i) if inverted else s * 128 + i) & 0xffffffff for i in range(128)]
-    return struct.unpack("<128I", d[s * 512:(s + 1) * 512]) == tuple(want)
-bad = [s for s in range(999, 1009) if not ok(s, 1000 <= s < 1008)] + [s for s in (2000,) if not ok(s, False)]
-sys.exit(f"sectors {bad} of {sys.argv[1]} are wrong" if bad else 0)
-PY
-}
+# Check a disk image after QEMU has gone: every sector holds what it did,
+# sector 2000 too, which `disk test` wrote and restored.
+check_disk() { scratch_disk check "$1"; }
 
 args=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-max}" -smp "$smp" -vga std -display none
       -serial "file:$log" -monitor "unix:$monitor,server=on,wait=off" -cdrom "$iso"
@@ -579,11 +547,10 @@ wait_for_exit() {
     return 1
 }
 
-# Whether the disk self-test line names both scratch disks.
-disk_test_passed() {
-    local line m
-    line=$(grep -F "$disk_marker" "$log") || return 1
-    for m in "${disk_markers[@]}"; do grep -Fq "$m" <<< "$line" || return 1; done
+# Whether the boot log lists both scratch disks.
+disks_found() {
+    local m
+    for m in "${disk_markers[@]}"; do grep -Eq "$m" "$log" || return 1; done
 }
 
 # Wait up to 20 s for a fixed string in the log.
@@ -604,18 +571,12 @@ while (( SECONDS - start < timeout_s )); do
             elif ! grep -Fq "$smp_marker" "$log"; then result=smp
             elif ! grep -Fq "$irq_marker" "$log"; then result=irq
             elif ! grep -Fq "$timer_marker" "$log"; then result=timer
-            elif ! grep -Fq "$sched_marker" "$log"; then result=sched
-            elif ! grep -Fq "$sync_marker" "$log"; then result=sync
-            elif ! grep -Fq "$tlb_marker" "$log"; then result=tlb
             elif ! grep -Fq "$pci_marker" "$log"; then result=pci
-            elif ! grep -Fq "$msi_marker" "$log" || ! grep -Fq "$msix_marker" "$log"; then result=msi
-            elif ! disk_test_passed; then result=disk
+            elif ! disks_found; then result=disk
             elif ! grep -Fq "$part_marker" "$log"; then result=part
-            elif ! grep -Fq "$vfs_marker" "$log"; then result=vfs
             elif ! grep -Fq "$fat_marker" "$log"; then result=fat
             elif ! grep -Fq "$initramfs_marker" "$log"; then result=initramfs
             elif ! grep -Fq "$syscall_marker" "$log"; then result=syscall
-            elif ! grep -Fq "$user_marker" "$log"; then result=user
             elif ! grep -Fq "$net_marker" "$log"; then result=net
             elif ! grep -Fq "$kbd_marker" "$log"; then result=kbd
             elif [[ -n "${QEMU_USB:-}" ]] && ! grep -Fq "$usb_marker" "$log"; then result=usb
@@ -689,20 +650,14 @@ cpus)    echo "FAIL $label ACPI did not report $smp CPUs (\"$cpus_marker\"):" ;;
 smp)     echo "FAIL $label not every CPU came online (\"$smp_marker\"):" ;;
 irq)     echo "FAIL $label no device IRQ through the I/O APIC (\"$irq_marker\"):" ;;
 timer)   echo "FAIL $label the timer tick did not pass its self-test (\"$timer_marker\"):" ;;
-sched)   echo "FAIL $label the scheduler did not pass its self-test (\"$sched_marker\"):" ;;
-sync)    echo "FAIL $label the locks did not pass their self-test (\"$sync_marker\"):" ;;
-tlb)     echo "FAIL $label the TLB shootdown self-test did not pass (\"$tlb_marker\"):" ;;
 pci)     echo "FAIL $label PCI enumeration did not find devices through ECAM (\"$pci_marker\"):" ;;
-msi)     echo "FAIL $label QEMU's edu and igb devices did not raise an MSI and an MSI-X (\"$msi_marker\", \"$msix_marker\"):" ;;
-disk)    echo "FAIL $label the disk self-test did not pass on the AHCI and NVMe scratch disks (\"$disk_marker\" with \"${disk_markers[0]}\", \"${disk_markers[1]}\"):" ;;
-diskimage) echo "FAIL $label the disk image does not hold what the kernel wrote ($(cat "$log.screen")):" ;;
-vfs)     echo "FAIL $label the VFS did not pass its self-test (\"$vfs_marker\"):" ;;
+disk)    echo "FAIL $label the AHCI and NVMe scratch disks were not found (\"${disk_markers[0]}\", \"${disk_markers[1]}\"):" ;;
+diskimage) echo "FAIL $label the disk image does not hold what it should after \`disk test\` ($(cat "$log.screen")):" ;;
 part)    echo "FAIL $label the partition tables were not read (\"$part_marker\"):" ;;
 fat)     echo "FAIL $label the FAT partitions were not mounted (\"$fat_marker\"):" ;;
 fatimage) echo "FAIL $label the FAT32 disk image does not hold what the shell did ($(cat "$log.screen")):" ;;
 initramfs) echo "FAIL $label the initramfs was not unpacked (\"$initramfs_marker\"):" ;;
 syscall) echo "FAIL $label system calls were not set up (\"$syscall_marker\"):" ;;
-user)    echo "FAIL $label user programs did not pass their self-test (\"$user_marker\"):" ;;
 net)     echo "FAIL $label the network card did not get its address from QEMU's DHCP server (\"$net_marker\"):" ;;
 init)    echo "FAIL $label /bin/init did not pass its self-test and start the shell (\"$init_marker\", \"$sh_marker\"):" ;;
 kbd)     echo "FAIL $label no PS/2 keyboard (\"$kbd_marker\"):" ;;

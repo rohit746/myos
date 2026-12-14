@@ -147,11 +147,13 @@ int vfs_mkdir(const char *path);
 // is mounted on it.
 int vfs_unlink(const char *path);
 
-// Boot self-test on a private tmpfs (with a devfs on its /dev), swapped in
-// as "/" while it runs: files, directories, mounts, devices, and the
-// errors. Frees all it made. Writes a line for the boot log; panics on
-// failure. Only while nothing else uses the VFS.
-void vfs_self_test(char *line, size_t size);
+#ifdef MYOS_KTEST
+// Make `new_root` "/" and return the old root: the KTESTs work in a tmpfs
+// of their own (kernel/test/vfs_test.c). Only while nothing else uses the
+// VFS.
+struct vnode *vfs_swap_root(struct vnode *new_root);
+#endif
+
 
 // ---------------------------------------------------------------------------
 // Filesystems
