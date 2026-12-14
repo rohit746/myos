@@ -83,15 +83,15 @@ void usb_kbd_report(struct usb_kbd *k, const uint8_t *report, size_t len, uint64
     for (int i = 0; i < 6; i++) {
         uint8_t key = usage_key(k->keys[i]);
         if (k->keys[i] == 0 || held(keys, k->keys[i]) || key == 0) continue;
-        keyboard_report(key, false);
+        keyboard_report(&k->held, key, false);
         if (key == k->repeat) k->repeat = 0;
     }
     for (int bit = 0; bit < 8; bit++)
-        if ((mods ^ k->mods) & (1u << bit)) keyboard_report(modifier_keys[bit], mods & (1u << bit));
+        if ((mods ^ k->mods) & (1u << bit)) keyboard_report(&k->held, modifier_keys[bit], mods & (1u << bit));
     for (int i = 0; i < 6; i++) {
         uint8_t key = usage_key(keys[i]);
         if (keys[i] == 0 || held(k->keys, keys[i]) || key == 0) continue;
-        keyboard_report(key, true);
+        keyboard_report(&k->held, key, true);
         k->repeat = repeats(key) ? key : 0;
         k->repeat_ns = now_ns + REPEAT_DELAY_MS * NS_PER_MS;
     }
@@ -102,7 +102,7 @@ void usb_kbd_report(struct usb_kbd *k, const uint8_t *report, size_t len, uint64
 uint64_t usb_kbd_repeat(struct usb_kbd *k, uint64_t now_ns) {
     if (k->repeat == 0) return 0;
     if (now_ns >= k->repeat_ns) {
-        keyboard_report(k->repeat, true);
+        keyboard_report(&k->held, k->repeat, true);
         k->repeat_ns += REPEAT_PERIOD_MS * NS_PER_MS;
         if (k->repeat_ns <= now_ns) k->repeat_ns = now_ns + REPEAT_PERIOD_MS * NS_PER_MS; // fell behind
     }
@@ -110,10 +110,7 @@ uint64_t usb_kbd_repeat(struct usb_kbd *k, uint64_t now_ns) {
 }
 
 void usb_kbd_release_all(struct usb_kbd *k) {
-    for (int i = 0; i < 6; i++)
-        if (k->keys[i] && usage_key(k->keys[i])) keyboard_report(usage_key(k->keys[i]), false);
-    for (int bit = 0; bit < 8; bit++)
-        if (k->mods & (1u << bit)) keyboard_report(modifier_keys[bit], false);
+    keyboard_release_all(&k->held);
     memset(k, 0, sizeof *k);
 }
 

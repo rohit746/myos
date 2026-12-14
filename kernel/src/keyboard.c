@@ -17,7 +17,10 @@ static struct key_event queue[QUEUE_SIZE];
 static volatile uint32_t head, tail; // free-running; index with % QUEUE_SIZE
 static volatile uint64_t dropped;
 
-static uint8_t down[256 / 8]; // keys held right now, one bit per key code
+// How many keyboards hold each key right now. Each keyboard's own
+// keyboard_keys says which keys it holds, so a typematic repeat or a release
+// of a key it never pressed leaves the count alone.
+static uint8_t holders[256];
 static volatile uint8_t mods;
 
 // US layout for key codes 0x00-0x39, without and with Shift. (The string
@@ -36,7 +39,8 @@ _Static_assert(sizeof keypad == KEY_KP_DOT - KEY_KP7 + 2, "keypad covers 0x47-0x
 
 #define KEY_102ND 0x56 // the extra key next to left Shift on ISO keyboards
 
-static bool is_down(uint8_t key) { return down[key / 8] & (1u << (key % 8)); }
+static bool holds(const struct keyboard_keys *kb, uint8_t key) { return kb->down[key / 8] & (1u << (key % 8)); }
+static bool is_down(uint8_t key) { return holders[key] != 0; }
 
 static char key_char(uint8_t key, uint8_t m) {
     bool shift = m & KMOD_SHIFT;
@@ -61,23 +65,26 @@ static char key_char(uint8_t key, uint8_t m) {
 
 static struct raw_spinlock report_lock; // the key state and `head`
 
-static void report_locked(uint8_t key, bool pressed);
+static void report_locked(struct keyboard_keys *kb, uint8_t key, bool pressed);
 
-void keyboard_report(uint8_t key, bool pressed) {
+void keyboard_report(struct keyboard_keys *kb, uint8_t key, bool pressed) {
     uint64_t flags = read_rflags();
     cli();
     raw_spin_lock(&report_lock);
-    report_locked(key, pressed);
+    report_locked(kb, key, pressed);
     raw_spin_unlock(&report_lock);
     if (flags & RFLAGS_IF) sti();
 }
 
-static void report_locked(uint8_t key, bool pressed) {
-    bool was_down = is_down(key);
-    if (pressed)
-        down[key / 8] |= 1u << (key % 8);
-    else
-        down[key / 8] &= ~(1u << (key % 8));
+static void report_locked(struct keyboard_keys *kb, uint8_t key, bool pressed) {
+    bool was_down = holds(kb, key);
+    if (pressed && !was_down) {
+        kb->down[key / 8] |= 1u << (key % 8);
+        holders[key]++;
+    } else if (!pressed && was_down) {
+        kb->down[key / 8] &= ~(1u << (key % 8));
+        holders[key]--;
+    }
 
     uint8_t m = mods & KMOD_LOCKS;
     if (pressed && !was_down) { // not a typematic repeat
@@ -97,6 +104,11 @@ static void report_locked(uint8_t key, bool pressed) {
     queue[head % QUEUE_SIZE] = (struct key_event){
         .key = key, .pressed = pressed, .mods = m, .ch = pressed ? key_char(key, m) : 0};
     __atomic_store_n(&head, head + 1, __ATOMIC_RELEASE); // publish the event after writing it
+}
+
+void keyboard_release_all(struct keyboard_keys *kb) {
+    for (int key = 0; key < 256; key++)
+        if (holds(kb, (uint8_t)key)) keyboard_report(kb, (uint8_t)key, false);
 }
 
 uint8_t keyboard_mods(void) { return mods; }

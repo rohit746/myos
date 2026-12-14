@@ -122,6 +122,7 @@ static uint64_t led_deadline;
 
 static bool e0_prefix;   // the last byte was 0xE0: the next key is extended
 static uint8_t e1_skip;  // bytes of the Pause key's sequence still to come
+static struct keyboard_keys keys; // what the keyboard holds down
 
 static void led_send(uint8_t b) {
     led_last = b;
@@ -171,8 +172,8 @@ static void scancode(uint8_t b) {
     }
     if (b == 0xe1) {
         e1_skip = 5;
-        keyboard_report(KEY_PAUSE, true);
-        keyboard_report(KEY_PAUSE, false);
+        keyboard_report(&keys, KEY_PAUSE, true);
+        keyboard_report(&keys, KEY_PAUSE, false);
         return;
     }
     if (b == 0xe0) {
@@ -186,7 +187,7 @@ static void scancode(uint8_t b) {
     // presses some keys (Print Screen, the arrows with Num Lock on) wrap
     // themselves in.
     if (code == 0 || b == 0xff || (ext && (code == KEY_LSHIFT || code == KEY_RSHIFT))) return;
-    keyboard_report(ext ? KEY_EXT | code : code, !(b & 0x80));
+    keyboard_report(&keys, ext ? KEY_EXT | code : code, !(b & 0x80));
     leds_update();
 }
 
