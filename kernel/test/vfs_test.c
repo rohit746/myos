@@ -141,18 +141,26 @@ VFS_KTEST(vfs_truncate_and_append) {
     KEXPECT_EQ(st.size, 3);
 }
 
+// vfs_open() for a case that must fail: a file it opens anyway is closed,
+// so that nothing is left open on the test's root when it is freed.
+static int open_failing(const char *path, int flags) {
+    int fd = vfs_open(path, flags);
+    if (fd >= 0) vfs_close(fd);
+    return fd;
+}
+
 VFS_KTEST(vfs_open_errors) {
     KASSERT(vfs_mkdir("/a") == 0);
     int fd = vfs_open("/a/f", O_RDWR | O_CREAT);
     KASSERT(fd >= 0);
     vfs_close(fd);
-    KEXPECT_EQ(vfs_open("/a/f/", O_RDONLY), -ENOTDIR);
-    KEXPECT_EQ(vfs_open("/a/f/g", O_RDWR | O_CREAT), -ENOTDIR);
-    KEXPECT_EQ(vfs_open("/a/new/", O_RDWR | O_CREAT), -EISDIR);
-    KEXPECT_EQ(vfs_open("/a/nope", O_RDONLY), -ENOENT);
-    KEXPECT_EQ(vfs_open("/a", O_WRONLY), -EISDIR);
-    KEXPECT_EQ(vfs_open("/a", O_ACCMODE), -EINVAL);
-    KEXPECT_EQ(vfs_open("/dev/new", O_WRONLY | O_CREAT), -EROFS);
+    KEXPECT_EQ(open_failing("/a/f/", O_RDONLY), -ENOTDIR);
+    KEXPECT_EQ(open_failing("/a/f/g", O_RDWR | O_CREAT), -ENOTDIR);
+    KEXPECT_EQ(open_failing("/a/new/", O_RDWR | O_CREAT), -EISDIR);
+    KEXPECT_EQ(open_failing("/a/nope", O_RDONLY), -ENOENT);
+    KEXPECT_EQ(open_failing("/a", O_WRONLY), -EISDIR);
+    KEXPECT_EQ(open_failing("/a", O_ACCMODE), -EINVAL);
+    KEXPECT_EQ(open_failing("/dev/new", O_WRONLY | O_CREAT), -EROFS);
 }
 
 // In creation order, and a directory can't be read as a file.
@@ -160,7 +168,7 @@ VFS_KTEST(vfs_readdir_in_creation_order) {
     KASSERT(vfs_mkdir("/a") == 0 && vfs_mkdir("/a/b") == 0 && vfs_mkdir("/a/c") == 0);
     int fd = vfs_open("/a", O_RDONLY);
     KASSERT(fd >= 0);
-    struct vfs_dirent d;
+    struct vfs_dirent d = {0};
     KEXPECT_EQ(vfs_read(fd, back, 1), -EISDIR);
     KEXPECT_EQ(vfs_readdir(fd, &d), 1);
     KEXPECT_EQ(strcmp(d.name, "b"), 0);
@@ -191,7 +199,7 @@ VFS_KTEST(vfs_unlink_and_its_errors) {
     KEXPECT_EQ(vfs_mkdir("/a/d"), 0);
     fd = vfs_open("/a", O_RDONLY);
     KASSERT(fd >= 0);
-    struct vfs_dirent d;
+    struct vfs_dirent d = {0};
     KEXPECT_EQ(vfs_readdir(fd, &d), 1);
     KEXPECT_EQ(strcmp(d.name, "c"), 0);
     KEXPECT_EQ(vfs_readdir(fd, &d), 1);
@@ -231,7 +239,7 @@ VFS_KTEST(vfs_devices) {
 
     fd = vfs_open("/dev", O_RDONLY);
     KASSERT(fd >= 0);
-    struct vfs_dirent d;
+    struct vfs_dirent d = {0};
     int devices = 0;
     while (vfs_readdir(fd, &d) > 0) devices++;
     KEXPECT_EQ(devices, 3); // console, null, zero

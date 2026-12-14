@@ -385,15 +385,17 @@ void process_exit(void) {
 }
 
 void process_output(struct process *p, const char *s, size_t n) {
-    if (p->out == NULL) {
-        if (p->fds[2] < 0 || vfs_write(p->fds[2], s, n) < 0) kwrite(s, n);
+#ifdef MYOS_KTEST
+    if (p->out) {
+        size_t room = p->out_size - 1 - p->out_len;
+        if (n > room) n = room;
+        memcpy(p->out + p->out_len, s, n);
+        p->out_len += n;
+        p->out[p->out_len] = '\0';
         return;
     }
-    size_t room = p->out_size - 1 - p->out_len;
-    if (n > room) n = room;
-    memcpy(p->out + p->out_len, s, n);
-    p->out_len += n;
-    p->out[p->out_len] = '\0';
+#endif
+    if (p->fds[2] < 0 || vfs_write(p->fds[2], s, n) < 0) kwrite(s, n);
 }
 
 #define PF_PRESENT (1u << 0)
@@ -523,14 +525,9 @@ static struct process *create(const char *name, uint64_t arg) {
     return process_create(name, prog->start, (size_t)(prog->end - prog->start), arg);
 }
 
-static struct process *spawn(const char *name, uint64_t arg, char *out, size_t out_size) {
+static struct process *spawn(const char *name, uint64_t arg) {
     struct process *p = create(name, arg);
     if (p == NULL) return NULL;
-    if (out) {
-        p->out = out;
-        p->out_size = out_size;
-        out[0] = '\0';
-    }
     if (!process_start(p)) {
         process_free(p);
         return NULL;
@@ -553,7 +550,7 @@ static void cmd_user(int argc, char **argv) {
         for (size_t i = 0; i < PROGRAMS; i++) kprintf("  %-6s %s\n", programs[i].name, programs[i].what);
         return;
     }
-    struct process *p = spawn(prog->name, strcmp(prog->name, "spin") == 0 ? tsc_ticks(SHELL_SPIN_MS) : 0, NULL, 0);
+    struct process *p = spawn(prog->name, strcmp(prog->name, "spin") == 0 ? tsc_ticks(SHELL_SPIN_MS) : 0);
     if (p == NULL) {
         kprintf("user: out of memory\n");
         return;

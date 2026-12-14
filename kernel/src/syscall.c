@@ -114,8 +114,12 @@ static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len) {
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len) {
     struct process *p = process_current();
+#ifdef MYOS_KTEST
     // The KTESTs' processes write fd 1 and 2 into a buffer (proc.h).
     bool to_buffer = p->out && (fd == 1 || fd == 2);
+#else
+    const bool to_buffer = false;
+#endif
     int file = to_buffer ? 0 : file_of(p, fd);
     if (file < 0) return file;
     if (!to_buffer) {

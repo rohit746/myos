@@ -94,10 +94,12 @@ struct process {
     bool zombie;              // ended, and waiting for its parent to reap it
     bool orphan;              // its parent ended first: it frees itself
 
+#ifdef MYOS_KTEST
     // For the KTESTs: with `out` set, writes to fd 1 and 2 go into this
     // buffer instead (kept NUL-terminated; what doesn't fit is dropped).
     char *out;
     size_t out_size, out_len;
+#endif
 
     // How it ended. `fault` is the exception that killed it, or -1 if it
     // called exit(status).
