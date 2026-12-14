@@ -39,7 +39,7 @@
 //
 // Programs: static ELF executables, loaded from files (process_exec; the
 // ones in the initramfs are built from user/), and a few flat test programs
-// built into the kernel (user_programs.S) that the self-test and the shell's
+// built into the kernel (user_programs.S) that the KTESTs and the shell's
 // `user` command run.
 //
 // Parents and children: a process the kernel starts (process_start) has no
@@ -94,7 +94,7 @@ struct process {
     bool zombie;              // ended, and waiting for its parent to reap it
     bool orphan;              // its parent ended first: it frees itself
 
-    // For the self-test: with `out` set, writes to fd 1 and 2 go into this
+    // For the KTESTs: with `out` set, writes to fd 1 and 2 go into this
     // buffer instead (kept NUL-terminated; what doesn't fit is dropped).
     char *out;
     size_t out_size, out_len;
@@ -200,14 +200,3 @@ int64_t copy_string_from_user(char *dst, uint64_t user_src, size_t size);
 // Whether [addr, addr + n) is all mapped for the running process's user
 // mode (and writable, with `write`).
 bool user_range_ok(uint64_t addr, size_t n, bool write);
-
-// Boot self-test: load a test program from an ELF image built in memory
-// and run it, and check that broken images are refused with -ENOEXEC. Run
-// the built-in programs in ring 3. One makes every
-// system call and checks the results, including -EFAULT for kernel and
-// unmapped pointers; one reads a kernel address and one runs `cli`, and both
-// get killed; two spin at once, at the same addresses in their own address
-// spaces, and get preempted. No memory leaks. (The process tree and the
-// file descriptors are checked from user space, by /bin/init.) Writes a
-// line for the boot log; panics on failure.
-void process_self_test(char *line, size_t size);

@@ -18,7 +18,8 @@
 #                   backtraces name functions, a corrupt frame pointer or
 #                   a fault inside the crash screen don't bring it down
 #   make test-kernel build a kernel with its unit tests (KTEST, kernel/test/),
-#                   run them headless at boot and pass or fail on the result
+#                   run them headless at boot, under UEFI and BIOS on 4
+#                   CPUs, and pass or fail on the result
 #   make test-net   plug QEMU's e1000e (UEFI) and e1000 (BIOS) cards into a
 #                   script that plays the rest of a LAN: the kernel must get
 #                   an address from its DHCP server and answer ARP, ping, a
@@ -70,7 +71,7 @@ LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 \
 
 SRCS := $(shell find kernel/src -name '*.c' -o -name '*.S')
 # The unit tests and their runner, only in a kernel built for them.
-KTEST_SRCS := $(shell find kernel/test -name '*.c')
+KTEST_SRCS := $(sort $(shell find kernel/test -name '*.c'))
 ifneq ($(filter -DMYOS_KTEST,$(EXTRA_CFLAGS)),)
 SRCS += $(KTEST_SRCS)
 endif
@@ -258,6 +259,7 @@ KTEST_MAKE := $(MAKE) BUILD=$(BUILD)/ktest EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DMYOS_
 test-kernel:
 	$(KTEST_MAKE) $(BUILD)/ktest/myos.iso
 	OVMF="$(OVMF)" scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest.log
+	scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest-bios.log
 
 test-net: $(ISO)
 	OVMF="$(OVMF)" python3 -I scripts/net-test.py $(ISO) $(BUILD)/test/net-e1000e.log e1000e

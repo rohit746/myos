@@ -85,20 +85,16 @@ int bcache_write(struct block_device *dev, uint64_t lba, uint32_t count, const v
 // Forget any cached copies of these sectors (block_write calls it).
 void bcache_forget(struct block_device *dev, uint64_t lba, uint32_t count);
 
+// Print every disk, one line each, as `disk` does: for the boot log.
+void block_list_disks(void);
+
 // A disk whose first sector starts with this text is a scratch disk the
-// boot self-test may write to (`make test` gives QEMU one). Sector s, for
+// KTESTs may write to (`make test-kernel` gives QEMU one on AHCI and one on
+// NVMe; `make test` gives them to the shell's `disk test`). Sector s, for
 // s >= 1, holds the 32-bit little-endian words s * 128 + i, i = 0..127,
-// until the self-test overwrites BLOCK_TEST_WRITE_COUNT sectors at
-// BLOCK_TEST_WRITE_LBA with their bitwise NOT.
-#define BLOCK_TEST_MAGIC       "myos test disk: the boot self-test writes to it\n"
+// until the KTEST overwrites BLOCK_TEST_WRITE_COUNT sectors at
+// BLOCK_TEST_WRITE_LBA with their bitwise NOT (kernel/test/block_test.c).
+#define BLOCK_TEST_MAGIC       "myos test disk: the kernel's KTESTs write to it\n"
 #define BLOCK_TEST_READ_COUNT  300 // sectors 1-300, read in one call
 #define BLOCK_TEST_WRITE_LBA   1000
 #define BLOCK_TEST_WRITE_COUNT 8
-
-// Boot self-test: list the disks, and on every scratch disk
-// (BLOCK_TEST_MAGIC) read and check a run of sectors that takes several
-// commands, write some, read them back and check their neighbours are
-// untouched. True with a
-// summary in `line` (empty when there is nothing to report beyond the
-// list); false with the reason.
-bool block_self_test(char *line, size_t size);

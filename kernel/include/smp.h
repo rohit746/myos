@@ -89,8 +89,3 @@ unsigned smp_panic_begin(void);
 // land before the entry code's swapgs).
 bool smp_stopping(void);
 __attribute__((noreturn)) void smp_stop_this_cpu(void);
-
-// Boot self-test: a kernel page is remapped while threads on every CPU read
-// it, and none may read the old page afterwards. Writes a line for the boot
-// log. Panics on failure.
-void smp_self_test(char *line, size_t size);

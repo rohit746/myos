@@ -24,6 +24,8 @@
 #define KHEAP_MAX_SIZE ((uint64_t)64 << 30)
 #define KHEAP_POISON   0x6b
 #define KHEAP_REDZONE  0xbb
+// Once this much at the top of the heap is free, it goes back to the PMM.
+#define KHEAP_TRIM_MIN (256 * 1024)
 
 // Check that the heap's range is free in the kernel's page tables. Needs the
 // VMM. Maps nothing yet.
@@ -63,8 +65,3 @@ struct kheap_stats kheap_get_stats(void);
 // Walk every block and check headers, redzones, poison and the free list.
 // Panics on the first problem.
 void kheap_check(void);
-
-// Boot self-test: edge cases, alignment, large blocks, krealloc, then a long
-// random sequence of mixed-size allocations with content checks, ending with
-// no leaks (one free block, every page accounted for). Panics on failure.
-void kheap_self_test(void);

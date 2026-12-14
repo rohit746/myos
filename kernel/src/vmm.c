@@ -42,20 +42,6 @@
 #define MSR_PAT   0x277
 #define CR0_WP    (1ull << 16)
 
-// Memory types in the PAT, chosen to match what Limine sets up (PAT0..5) so
-// nothing already mapped changes type when we write the MSR:
-//   0 WB  1 WT  2 UC-  3 UC  4 WP  5 WC  6 UC-  7 UC
-// A page picks an entry with its PAT, PCD and PWT bits (index = PAT:PCD:PWT).
-#define PAT_UC  0x00
-#define PAT_WC  0x01
-#define PAT_WT  0x04
-#define PAT_WP  0x05
-#define PAT_WB  0x06
-#define PAT_UCM 0x07
-#define PAT_LAYOUT                                                                              \
-    ((uint64_t)PAT_WB | (uint64_t)PAT_WT << 8 | (uint64_t)PAT_UCM << 16 | (uint64_t)PAT_UC << 24 | \
-     (uint64_t)PAT_WP << 32 | (uint64_t)PAT_WC << 40 | (uint64_t)PAT_UCM << 48 | (uint64_t)PAT_UC << 56)
-
 struct vmm_space kernel_space;
 
 static uint64_t nx_bit; // PTE_NX when the CPU has NX, else 0 (the bit is reserved)
@@ -352,11 +338,11 @@ static void program_pat(void) {
     uint32_t a, b, c, d;
     cpuid(1, 0, &a, &b, &c, &d);
     if (!(d & (1u << 16))) panic("vmm: CPU has no PAT");
-    if (rdmsr(MSR_PAT) == PAT_LAYOUT) return;
+    if (rdmsr(MSR_PAT) == VMM_PAT_LAYOUT) return;
     // Write back dirty lines before any memory type changes. The CR3 load
     // in vmm_init() then flushes the TLB.
     __asm__ volatile("wbinvd" ::: "memory");
-    wrmsr(MSR_PAT, PAT_LAYOUT);
+    wrmsr(MSR_PAT, VMM_PAT_LAYOUT);
 }
 
 void vmm_init(struct limine_memmap_response *mm, uint64_t kernel_phys, uint64_t kernel_virt) {
@@ -405,125 +391,4 @@ void vmm_init_ap(void) {
     program_pat();
     write_cr0(read_cr0() | CR0_WP);
     write_cr3(kernel_space.pml4);
-}
-
-// ---------------------------------------------------------------------------
-// Boot self-test (moves into a KTEST once the test framework exists).
-// ---------------------------------------------------------------------------
-
-// Page-fault error code bits.
-#define PF_PRESENT (1u << 0) // protection violation (else: page not present)
-#define PF_WRITE   (1u << 1)
-#define PF_FETCH   (1u << 4)
-
-// While a probe runs, a page fault records what happened and resumes at
-// `probe_resume` instead of crashing.
-static volatile uint64_t probe_resume, probe_error, probe_addr;
-static volatile bool probe_faulted;
-
-static void probe_page_fault(struct interrupt_frame *f) {
-    if (probe_resume == 0)
-        panic("vmm self-test: unexpected page fault at %p (rip %p, error 0x%lx)", (void *)read_cr2(),
-              (void *)f->rip, f->error_code);
-    probe_faulted = true;
-    probe_error = f->error_code;
-    probe_addr = read_cr2();
-    f->rip = probe_resume;
-    probe_resume = 0;
-}
-
-// Read a byte and write the same value back. True if it page-faulted.
-static bool probe_write(volatile uint8_t *p) {
-    probe_faulted = false;
-    __asm__ volatile("leaq 1f(%%rip), %%rax\n\t"
-                     "movq %%rax, %[resume]\n\t"
-                     "movb (%[p]), %%cl\n\t"
-                     "movb %%cl, (%[p])\n"
-                     "1:"
-                     : [resume] "=m"(probe_resume)
-                     : [p] "r"(p)
-                     : "rax", "rcx", "memory");
-    probe_resume = 0;
-    return probe_faulted;
-}
-
-// Jump to `code`. True if fetching it page-faulted. The code must be
-// `jmp *%rax` so that it comes straight back if it does run.
-static bool probe_exec(const volatile uint8_t *code) {
-    probe_faulted = false;
-    __asm__ volatile("leaq 1f(%%rip), %%rax\n\t"
-                     "movq %%rax, %[resume]\n\t"
-                     "jmp *%[code]\n"
-                     "1:"
-                     : [resume] "=m"(probe_resume)
-                     : [code] "r"(code)
-                     : "rax", "memory");
-    probe_resume = 0;
-    return probe_faulted;
-}
-
-static void expect_fault(const char *what, bool faulted, const volatile void *addr, uint64_t error) {
-    if (!faulted) panic("vmm self-test: %s did not page-fault", what);
-    if (probe_addr != (uint64_t)addr)
-        panic("vmm self-test: %s faulted at %p, expected %p", what, (void *)probe_addr, addr);
-    if (probe_error != error)
-        panic("vmm self-test: %s faulted with error 0x%lx, expected 0x%lx", what, probe_error, error);
-}
-
-// `jmp *%rax`, placed in .data so it is not executable.
-__attribute__((used, section(".data.vmm_probe"))) static uint8_t data_code[] = {0xff, 0xe0};
-__attribute__((used, section(".rodata.vmm_probe"))) static const uint8_t rodata_byte[] = {0x5a};
-static volatile uint8_t data_byte = 1;
-
-static void expect_phys(const char *what, uint64_t virt, uint64_t want) {
-    uint64_t got;
-    if (!vmm_virt_to_phys(&kernel_space, virt, &got))
-        panic("vmm self-test: %s (%p) is not mapped", what, (void *)virt);
-    if (got != want)
-        panic("vmm self-test: %s (%p) maps to %p, expected %p", what, (void *)virt, (void *)got,
-              (void *)want);
-}
-
-void vmm_self_test(void) {
-    if (!is_active(&kernel_space)) panic("vmm self-test: CR3 is not the kernel's page tables");
-    if (!(read_cr0() & CR0_WP)) panic("vmm self-test: CR0.WP is off");
-    if (rdmsr(MSR_PAT) != PAT_LAYOUT) panic("vmm self-test: PAT is 0x%lx", rdmsr(MSR_PAT));
-
-    // Translation: the kernel image and the HHDM (large pages, odd offset).
-    expect_phys(".text", (uint64_t)text_start, kernel_phys_base + (uint64_t)(text_start - kernel_virt_base));
-    expect_phys(".data", (uint64_t)&data_byte, kernel_phys_base + ((uint64_t)&data_byte - kernel_virt_base));
-    uint64_t page = pmm_alloc_page();
-    if (page == 0) panic("vmm self-test: out of memory");
-    expect_phys("HHDM", (uint64_t)phys_to_virt(page) + 0x123, page + 0x123);
-
-    idt_set_handler(14, probe_page_fault);
-
-    // Map a page just past the kernel image, use it, unmap it.
-    uint64_t virt = ALIGN_UP((uint64_t)kernel_end, PAGE_SIZE) + PAGE_SIZE;
-    uint64_t phys;
-    if (vmm_virt_to_phys(&kernel_space, virt, &phys)) panic("vmm self-test: %p already mapped", (void *)virt);
-    if (!vmm_map(&kernel_space, virt, page, VMM_WRITE)) panic("vmm self-test: out of memory");
-    expect_phys("new mapping", virt + 8, page + 8);
-    volatile uint64_t *v = (volatile uint64_t *)virt;
-    volatile uint64_t *h = phys_to_virt(page);
-    v[0] = 0x1122334455667788;
-    h[1] = 0x8877665544332211;
-    if (h[0] != 0x1122334455667788 || v[1] != 0x8877665544332211)
-        panic("vmm self-test: new mapping and HHDM disagree");
-    if (probe_write((volatile uint8_t *)virt)) panic("vmm self-test: writable mapping faulted");
-    vmm_unmap(&kernel_space, virt);
-    if (vmm_virt_to_phys(&kernel_space, virt, &phys)) panic("vmm self-test: page still mapped after unmap");
-    expect_fault("reading an unmapped page", probe_write((volatile uint8_t *)virt), (void *)virt, 0);
-    pmm_free_page(page);
-
-    // Permissions on the kernel image.
-    if (probe_write(&data_byte)) panic("vmm self-test: writing .data faulted");
-    volatile uint8_t *code = (volatile uint8_t *)(uintptr_t)vmm_self_test;
-    expect_fault("writing .text", probe_write(code), code, PF_PRESENT | PF_WRITE);
-    volatile uint8_t *ro = (volatile uint8_t *)rodata_byte;
-    expect_fault("writing .rodata", probe_write(ro), ro, PF_PRESENT | PF_WRITE);
-    if (nx_bit)
-        expect_fault("executing .data", probe_exec(data_code), data_code, PF_PRESENT | PF_FETCH);
-
-    idt_set_handler(14, NULL);
 }

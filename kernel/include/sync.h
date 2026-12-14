@@ -146,7 +146,18 @@ void cond_broadcast(struct condvar *c); // wake them all
 // interrupts are off. `what` names the caller in the message.
 void might_sleep(const char *what);
 
-// Boot self-test: threads contending on counters under each kind of lock
-// always get exact totals, and each debug check fires. Writes a line for
-// the boot log. Panics on failure.
-void sync_self_test(char *line, size_t size);
+// Times a thread has blocked on a wait queue (a mutex, semaphore, condition
+// variable, or a wait of its own), since boot.
+uint64_t sync_sleeps(void);
+
+// The debug checks above, by kind.
+enum sync_violation { SYNC_V_NONE, SYNC_V_SLEEP, SYNC_V_NOT_OWNER, SYNC_V_RECURSIVE, SYNC_V_ORDER };
+
+#ifdef MYOS_KTEST
+// For the KTESTs that break the rules on purpose: while on, a debug check
+// that fires is counted instead of panicking, and the operation that broke
+// the rule is skipped where it would do harm. sync_take_violations()
+// returns how many fired since the last call, and the kind of the last one.
+void sync_expect_violations(bool on);
+unsigned sync_take_violations(enum sync_violation *last);
+#endif

@@ -156,9 +156,3 @@ __attribute__((noreturn)) void sched_ap_enter(void);
 // Load `cr3` as the running thread's page tables (for its process), on this
 // CPU and in thread.cr3, at once.
 void sched_set_cr3(uint64_t cr3);
-
-// Boot self-test: threads that spin without ever yielding all get CPU time,
-// get preempted and spread over the CPUs, thread_sleep sleeps long enough,
-// and exited threads' memory comes back. Writes a line for the boot log.
-// Panics on failure.
-void sched_self_test(char *line, size_t size);
