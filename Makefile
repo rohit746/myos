@@ -22,7 +22,8 @@
 #   make test-net   plug QEMU's e1000e (UEFI) and e1000 (BIOS) cards into a
 #                   script that plays the rest of a LAN: the kernel must get
 #                   an address from its DHCP server and answer ARP, ping, a
-#                   closed UDP port and a closed TCP port
+#                   closed UDP port and a closed TCP port, and keep its heap
+#                   in bounds when a port nobody reads is flooded
 #   make crash-test  boot a kernel that page-faults on purpose (with a window)
 #   make compdb      write compile_commands.json for your editor
 #   make clean

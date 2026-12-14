@@ -19,7 +19,7 @@ make debug      # QEMU waits for gdb: gdb build/kernel.elf -ex 'target remote :1
 make test       # headless boot test under UEFI and BIOS, driving the shell, then reboot and poweroff, and /bin/hog on 64 MiB (what CI runs)
 make test-crash # headless check that the crash screen and `panic` work
 make test-kernel # build a kernel with its unit tests (kernel/test/) and run them headless
-make test-net   # a script plays the LAN: the kernel must get an address by DHCP and answer ping
+make test-net   # a script plays the LAN: the kernel must get an address by DHCP, answer ping, and survive a UDP flood
 make crash-test # boot a kernel that page-faults on purpose, in a window
 make compdb     # compile_commands.json for clangd/VS Code
 ```
@@ -162,6 +162,7 @@ user/bin/hog.c          /bin/hog: takes memory until mmap fails, to show running
 user/bin/ping.c         /bin/ping: ICMP echo through a ping socket, with round-trip times
 user/bin/fetch.c        /bin/fetch: download a page over HTTP to stdout
 user/bin/host.c         /bin/host: look a name up in DNS
+user/bin/sink.c         /bin/sink: holds a UDP port without reading it, so `make test-net` can flood it
 initramfs/              files packed into the initramfs; they show up under / at boot
 scripts/mkinitramfs.py  packs initramfs/ and the user programs into build/initramfs.tar (USTAR)
 scripts/boot-test.sh    headless QEMU boot test used by `make test` and CI (also types keys and checks a screendump)
