@@ -221,9 +221,11 @@ void spin_unlock_irqrestore(struct spinlock *l, uint64_t flags) {
 // Wait queues
 // ---------------------------------------------------------------------------
 
+#ifdef MYOS_KTEST
 static uint64_t sleeps; // times a thread blocked on a wait queue
 
 uint64_t sync_sleeps(void) { return __atomic_load_n(&sleeps, __ATOMIC_RELAXED); }
+#endif
 
 // Put `t` at the back of `wq`. Once the lock is let go another CPU may wake
 // it before it has blocked: `blocking` tells thread_wake() so (sched.h).
@@ -233,7 +235,9 @@ static void enqueue_waiter(struct wait_queue *wq, struct thread *t) {
     if (wq->tail) wq->tail->wait_next = t;
     else wq->head = t;
     wq->tail = t;
+#ifdef MYOS_KTEST
     __atomic_add_fetch(&sleeps, 1, __ATOMIC_RELAXED);
+#endif
 }
 
 void wait_queue_sleep(struct wait_queue *wq, struct spinlock *lock) {

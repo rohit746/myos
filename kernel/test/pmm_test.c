@@ -22,8 +22,8 @@ static bool in_usable_region(uint64_t phys, uint64_t len) {
     return false;
 }
 
-// It manages exactly the whole pages of the usable regions, and nothing it
-// keeps for itself is counted free.
+// It manages exactly the whole pages of the usable regions, and right after
+// pmm_init() every one of them was free or kept for itself.
 KTEST(pmm_manages_the_usable_memory) {
     KASSERT(ktest_memmap != NULL);
     uint64_t usable = 0;
@@ -35,7 +35,8 @@ KTEST(pmm_manages_the_usable_memory) {
     }
     struct pmm_stats st = pmm_get_stats();
     KEXPECT_EQ(st.total_pages, usable);
-    KEXPECT(st.free_pages + st.reserved_pages <= st.total_pages);
+    KEXPECT_EQ(ktest_pmm_at_init.total_pages, usable);
+    KEXPECT_EQ(ktest_pmm_at_init.free_pages + ktest_pmm_at_init.reserved_pages, ktest_pmm_at_init.total_pages);
 }
 
 // Pages allocated one by one, chained into a list through their first word

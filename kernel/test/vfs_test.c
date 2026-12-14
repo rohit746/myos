@@ -155,21 +155,6 @@ VFS_KTEST(vfs_open_errors) {
     KEXPECT_EQ(vfs_open("/dev/new", O_WRONLY | O_CREAT), -EROFS);
 }
 
-// The entries of `path`, in order, joined by spaces into `out`.
-static void list(const char *path, char *out, size_t size) {
-    out[0] = '\0';
-    int fd = vfs_open(path, O_RDONLY);
-    if (fd < 0) return;
-    struct vfs_dirent d;
-    size_t used = 0;
-    while (vfs_readdir(fd, &d) > 0 && used + strlen(d.name) + 2 < size) {
-        if (used) out[used++] = ' ';
-        memcpy(out + used, d.name, strlen(d.name) + 1);
-        used += strlen(d.name);
-    }
-    vfs_close(fd);
-}
-
 // In creation order, and a directory can't be read as a file.
 VFS_KTEST(vfs_readdir_in_creation_order) {
     KASSERT(vfs_mkdir("/a") == 0 && vfs_mkdir("/a/b") == 0 && vfs_mkdir("/a/c") == 0);
@@ -204,9 +189,15 @@ VFS_KTEST(vfs_unlink_and_its_errors) {
     KEXPECT_EQ(vfs_unlink("/"), -EBUSY);
     // A new entry goes after the ones left, not into the hole.
     KEXPECT_EQ(vfs_mkdir("/a/d"), 0);
-    char names[32];
-    list("/a", names, sizeof names);
-    KEXPECT_EQ(strcmp(names, "c d"), 0);
+    fd = vfs_open("/a", O_RDONLY);
+    KASSERT(fd >= 0);
+    struct vfs_dirent d;
+    KEXPECT_EQ(vfs_readdir(fd, &d), 1);
+    KEXPECT_EQ(strcmp(d.name, "c"), 0);
+    KEXPECT_EQ(vfs_readdir(fd, &d), 1);
+    KEXPECT_EQ(strcmp(d.name, "d"), 0);
+    KEXPECT_EQ(vfs_readdir(fd, &d), 0);
+    vfs_close(fd);
 }
 
 VFS_KTEST(vfs_devices) {

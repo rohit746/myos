@@ -258,8 +258,9 @@ KTEST_MAKE := $(MAKE) BUILD=$(BUILD)/ktest EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DMYOS_
 
 test-kernel:
 	$(KTEST_MAKE) $(BUILD)/ktest/myos.iso
+	@test -n "$(OVMF)" || { echo "UEFI firmware (OVMF/edk2) not found"; exit 1; }
 	OVMF="$(OVMF)" scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest.log
-	scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest-bios.log
+	OVMF= scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest-bios.log
 
 test-net: $(ISO)
 	OVMF="$(OVMF)" python3 -I scripts/net-test.py $(ISO) $(BUILD)/test/net-e1000e.log e1000e

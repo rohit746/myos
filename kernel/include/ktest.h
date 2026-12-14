@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 struct limine_memmap_response;
+struct pmm_stats;
 
 struct ktest_state {
     bool failed;
@@ -77,8 +78,12 @@ __attribute__((format(printf, 4, 5))) void ktest_fail(struct ktest_state *s, con
                        #a, #b, ktest_a_, (uint64_t)ktest_a_, ktest_b_, (uint64_t)ktest_b_);              \
     } while (0)
 
-// The bootloader's memory map, for the PMM's tests (main.c sets it).
+// What boot saw, for the tests (main.c sets these): the bootloader's memory
+// map, the PMM's counts right after pmm_init(), and where the kernel image
+// is (physical and virtual).
 extern struct limine_memmap_response *ktest_memmap;
+extern struct pmm_stats ktest_pmm_at_init;
+extern uint64_t ktest_kernel_phys, ktest_kernel_virt;
 
 // Wait until no more than `count` threads are left (sched_thread_count()),
 // sleeping meanwhile: for a test's threads to exit and be freed. False if

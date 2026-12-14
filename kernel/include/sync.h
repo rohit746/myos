@@ -146,10 +146,6 @@ void cond_broadcast(struct condvar *c); // wake them all
 // interrupts are off. `what` names the caller in the message.
 void might_sleep(const char *what);
 
-// Times a thread has blocked on a wait queue (a mutex, semaphore, condition
-// variable, or a wait of its own), since boot.
-uint64_t sync_sleeps(void);
-
 // The debug checks above, by kind.
 enum sync_violation { SYNC_V_NONE, SYNC_V_SLEEP, SYNC_V_NOT_OWNER, SYNC_V_RECURSIVE, SYNC_V_ORDER };
 
@@ -160,4 +156,8 @@ enum sync_violation { SYNC_V_NONE, SYNC_V_SLEEP, SYNC_V_NOT_OWNER, SYNC_V_RECURS
 // returns how many fired since the last call, and the kind of the last one.
 void sync_expect_violations(bool on);
 unsigned sync_take_violations(enum sync_violation *last);
+
+// Times a thread has blocked on a wait queue (a mutex, semaphore, condition
+// variable, or a wait of its own), since boot.
+uint64_t sync_sleeps(void);
 #endif

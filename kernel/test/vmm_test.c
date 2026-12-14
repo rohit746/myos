@@ -149,14 +149,14 @@ KTEST(vmm_cpu_settings) {
     KEXPECT_EQ(rdmsr(MSR_PAT), VMM_PAT_LAYOUT);
 }
 
-// The kernel image is one physical run, and the HHDM maps a page (in large
-// pages, at any offset) to itself.
+// The kernel image maps to where the bootloader loaded it, and the HHDM
+// maps a page (in large pages, at any offset) to itself.
 KTEST(vmm_translates_kernel_and_hhdm) {
     uint64_t text, data;
     KASSERT(vmm_virt_to_phys(&kernel_space, (uint64_t)text_start, &text));
     KASSERT(vmm_virt_to_phys(&kernel_space, (uint64_t)&data_byte, &data));
-    KEXPECT_EQ(data - text, (uint64_t)&data_byte - (uint64_t)text_start);
-    KEXPECT_EQ(text % PAGE_SIZE, 0);
+    KEXPECT_EQ(text, ktest_kernel_phys + ((uint64_t)text_start - ktest_kernel_virt));
+    KEXPECT_EQ(data, ktest_kernel_phys + ((uint64_t)&data_byte - ktest_kernel_virt));
     uint64_t page = pmm_alloc_page(), phys;
     KASSERT(page != 0);
     KEXPECT(vmm_virt_to_phys(&kernel_space, (uint64_t)phys_to_virt(page) + 0x123, &phys) && phys == page + 0x123);

@@ -16,6 +16,7 @@
 #include <memory.h>
 #include <pmm.h>
 #include <proc.h>
+#include <sched.h>
 #include <smp.h>
 #include <string.h>
 #include <time.h>
@@ -33,13 +34,17 @@ static uint64_t pages_held(void) {
            vmm_get_stats().table_pages;
 }
 
-// Nothing the test's processes took is left over once they are freed.
+// Nothing the test's processes took is left over once they and their
+// threads are freed.
 #define PROC_KTEST(name)                                                         \
     static void name##_body(struct ktest_state *ktest_state_);                  \
     KTEST(name) {                                                                \
+        size_t threads0 = sched_thread_count();                                  \
         uint64_t held0 = pages_held();                                           \
         uint64_t allocs0 = kheap_get_stats().allocations;                        \
         name##_body(ktest_state_);                                               \
+        /* process_wait() returns before the thread has exited and is freed */  \
+        KEXPECT(ktest_wait_threads(threads0, 5000));                             \
         KEXPECT_EQ(pages_held(), held0);                                         \
         KEXPECT_EQ(kheap_get_stats().allocations, allocs0);                      \
     }                                                                            \

@@ -3,6 +3,7 @@
 #include <cpu.h>
 #include <kprintf.h>
 #include <ktest.h>
+#include <pmm.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -15,6 +16,8 @@
 extern const struct ktest ktests_start[], ktests_end[];
 
 struct limine_memmap_response *ktest_memmap;
+struct pmm_stats ktest_pmm_at_init;
+uint64_t ktest_kernel_phys, ktest_kernel_virt;
 
 bool ktest_wait_threads(size_t count, uint64_t timeout_ms) {
     uint64_t t0 = clock_monotonic_ns();

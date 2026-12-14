@@ -306,6 +306,9 @@ void kmain(void) {
               (mem.total_pages - mem.free_pages) * PAGE_SIZE / 1024,
               mem.free_pages * PAGE_SIZE / (1024 * 1024));
     ok(line);
+#ifdef MYOS_KTEST
+    ktest_pmm_at_init = mem;
+#endif
 
     struct limine_executable_address_response *exe = executable_address_request.response;
     if (exe == NULL) panic("bootloader did not provide the kernel's physical address");
@@ -440,6 +443,8 @@ void kmain(void) {
     // `make test-kernel`: run every KTEST and exit QEMU with the result.
     // They need what boot started: threads on every CPU, the VFS, processes.
     ktest_memmap = memmap_request.response;
+    ktest_kernel_phys = executable_address_request.response->physical_base;
+    ktest_kernel_virt = executable_address_request.response->virtual_base;
     ktest_run_all();
 #endif
 
