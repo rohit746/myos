@@ -79,10 +79,22 @@ struct key_event {
                   // Ctrl+letter gives 1-26; Enter '\n', Backspace '\b', Tab '\t', Esc 0x1b.
 };
 
-// For drivers: key `key` was pressed or released. Updates the modifiers and
-// queues an event. Call with interrupts off (from an interrupt handler, say),
-// so reports from different keyboards don't interleave.
-void keyboard_report(uint8_t key, bool pressed);
+// The keys one keyboard holds down. Each keyboard driver keeps one per
+// keyboard, zeroed before its first report, so that a key counts as held
+// while any keyboard holds it: letting go of Shift on one keyboard leaves it
+// held on another.
+struct keyboard_keys {
+    uint8_t down[256 / 8]; // one bit per key code
+};
+
+// For drivers: keyboard `kb` pressed or released key `key`. Updates the
+// modifiers and queues an event. Call with interrupts off (from an interrupt
+// handler, say), so reports from different keyboards don't interleave.
+void keyboard_report(struct keyboard_keys *kb, uint8_t key, bool pressed);
+
+// For drivers: keyboard `kb` is gone. Releases every key it holds, and only
+// those.
+void keyboard_release_all(struct keyboard_keys *kb);
 
 // The current KMOD_* state.
 uint8_t keyboard_mods(void);

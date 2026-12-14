@@ -9,6 +9,7 @@
 // thread per controller ("usb0", ...) handles devices that are plugged in or
 // pulled out later, repeats held keys and sets the keyboards' lock LEDs.
 
+#include <keyboard.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +31,7 @@ struct usb_kbd {
     uint8_t keys[6];    // usages held in the last report (0: none)
     uint8_t repeat;     // the key (KEY_*) that repeats while it is held, or 0
     uint64_t repeat_ns; // when it repeats next (clock_monotonic_ns)
+    struct keyboard_keys held; // what this keyboard has pressed (keyboard.h)
 };
 
 // A report came in: queue presses and releases for what changed since the
