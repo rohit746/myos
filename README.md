@@ -18,7 +18,7 @@ make run-bios   # boot in QEMU with legacy BIOS
 make debug      # QEMU waits for gdb: gdb build/kernel.elf -ex 'target remote :1234'
 make test       # headless boot test under UEFI and BIOS, driving the shell, then reboot and poweroff, and /bin/hog on 64 MiB (what CI runs)
 make test-crash # headless check that the crash screen and `panic` work
-make test-kernel # build a kernel with its unit tests (kernel/test/) and run them headless
+make test-kernel # build a kernel with its unit tests (kernel/test/) and run them headless, under UEFI and BIOS
 make test-net   # a script plays the LAN: the kernel must get an address by DHCP, answer ping, and survive a UDP flood
 make crash-test # boot a kernel that page-faults on purpose, in a window
 make compdb     # compile_commands.json for clangd/VS Code
@@ -109,10 +109,9 @@ kernel/src/vmm.c        the kernel's own page tables, vmm_map/vmm_unmap
 kernel/src/acpi.c       ACPI tables: CPUs, I/O APICs, IRQ overrides, FADT, HPET, MCFG; \_S5 power off
 kernel/src/apic.c       local APIC (x2APIC when available), I/O APIC, irq_register, MSI vectors; 8259 PICs masked
 kernel/src/pci.c        PCI/PCIe: ECAM (or ports 0xcf8/0xcfc), bus scan through bridges, BARs, capabilities, MSI/MSI-X, driver table, lspci
-kernel/src/pci_test.c   PCI self-test: QEMU's edu and igb devices raise an MSI and an MSI-X
 kernel/src/ahci.c       AHCI (SATA) driver: BIOS/OS handoff, HBA reset, COMRESET, IDENTIFY, READ/WRITE DMA EXT, MSI completion
 kernel/src/nvme.c       NVMe driver: controller reset and enable, admin and I/O queues, IDENTIFY, READ/WRITE with PRP lists, MSI-X completion
-kernel/src/block.c      block devices: block_read/block_write for every disk driver, the disk self-test, `disk`
+kernel/src/block.c      block devices: block_read/block_write for every disk driver, `disk`
 kernel/src/bcache.c     block cache: recently used sectors in memory (LRU, write-through, read-ahead)
 kernel/src/part.c       partition tables: GPT (CRC-checked) and MBR with logical partitions; each partition a block device
 kernel/src/fat.c        FAT12/16/32: long names, read and write (create, append, truncate, delete), mounted on /mnt, `mount`
@@ -148,7 +147,9 @@ kernel/src/serial.c     COM1 serial output (QEMU / debugging)
 kernel/src/kprintf.c    printf, snprintf, panic
 kernel/src/klog.c       kernel log: a 64 KiB ring of everything kprintf printed
 kernel/include/ktest.h  KTEST, KASSERT, KEXPECT_EQ: unit tests that run inside the kernel
-kernel/test/            the unit tests and their runner, only built by `make test-kernel`
+kernel/test/            the unit tests and their runner, only built by `make test-kernel`: the page allocator, page tables,
+                        heap, scheduler, locks, TLB shootdowns, PCI MSI/MSI-X on QEMU's edu and igb, the AHCI and NVMe
+                        drivers on scratch disks, the VFS, the ELF loader and ring-3 programs, and more
 user/                   user programs, built as static ELF executables and put in the initramfs's /bin
 user/crt0.S             _start: hands the stack the kernel set up to __libc_start
 user/linker.ld          user memory layout (programs at 0x400000)
@@ -167,6 +168,7 @@ initramfs/              files packed into the initramfs; they show up under / at
 scripts/mkinitramfs.py  packs initramfs/ and the user programs into build/initramfs.tar (USTAR)
 scripts/boot-test.sh    headless QEMU boot test used by `make test` and CI (also types keys and checks a screendump)
 scripts/ktest.sh        runs the unit-test kernel in QEMU for `make test-kernel`: TAP on serial, pass/fail through isa-debug-exit
+scripts/scratch-disk.py makes the scratch disks the KTESTs and `make test` give QEMU, and checks them afterwards
 scripts/net-test.py     `make test-net`: a DHCP server and a pinging neighbour on the other end of QEMU's network card
 scripts/bdf2psf.py      turns a BDF font into the PSF2 file the console uses
 scripts/write-usb.sh    safely write the ISO to a USB stick

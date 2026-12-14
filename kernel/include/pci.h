@@ -165,8 +165,3 @@ bool pci_id_matches(const struct pci_id *id, const struct pci_dev *d);
 // "SATA controller", "Host bridge", ... (the names Linux's lspci uses), or
 // NULL for a class it doesn't know.
 const char *pci_class_name(uint8_t class_code, uint8_t subclass);
-
-// Boot self-test (pci_test.c): driver matching, and, on QEMU with its edu
-// and igb devices, a mapped BAR, an MSI and an MSI-X that arrive. Run after
-// pci_init(). False, with the reason in `line`, if something failed.
-bool pci_self_test(char *line, size_t size);

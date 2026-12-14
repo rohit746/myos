@@ -3,14 +3,30 @@
 #include <cpu.h>
 #include <kprintf.h>
 #include <ktest.h>
+#include <pmm.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <time.h>
 
 // QEMU's isa-debug-exit device (scripts/ktest.sh gives QEMU one).
 #define DEBUG_EXIT_PORT 0xf4
 
 // Every KTEST, placed between these by the linker script.
 extern const struct ktest ktests_start[], ktests_end[];
+
+struct limine_memmap_response *ktest_memmap;
+struct pmm_stats ktest_pmm_at_init;
+uint64_t ktest_kernel_phys, ktest_kernel_virt;
+
+bool ktest_wait_threads(size_t count, uint64_t timeout_ms) {
+    uint64_t t0 = clock_monotonic_ns();
+    while (sched_thread_count() > count) {
+        if (clock_monotonic_ns() - t0 > timeout_ms * NS_PER_MS) return false;
+        thread_sleep(5);
+    }
+    return true;
+}
 
 void ktest_fail(struct ktest_state *s, const char *file, int line, const char *fmt, ...) {
     s->failed = true;

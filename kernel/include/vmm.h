@@ -94,7 +94,16 @@ struct vmm_stats {
 
 struct vmm_stats vmm_get_stats(void);
 
-// Boot self-test: map/translate/unmap a page, then check that writing to
-// .text and .rodata, executing from .data and touching an unmapped page all
-// page-fault with the right error code. Panics on failure.
-void vmm_self_test(void);
+// The PAT vmm_init() programs. Memory types chosen to match what Limine sets up (PAT0..5) so
+// nothing already mapped changes type when we write the MSR:
+//   0 WB  1 WT  2 UC-  3 UC  4 WP  5 WC  6 UC-  7 UC
+// A page picks an entry with its PAT, PCD and PWT bits (index = PAT:PCD:PWT).
+#define PAT_UC  0x00
+#define PAT_WC  0x01
+#define PAT_WT  0x04
+#define PAT_WP  0x05
+#define PAT_WB  0x06
+#define PAT_UCM 0x07
+#define VMM_PAT_LAYOUT                                                                           \
+    ((uint64_t)PAT_WB | (uint64_t)PAT_WT << 8 | (uint64_t)PAT_UCM << 16 | (uint64_t)PAT_UC << 24 | \
+     (uint64_t)PAT_WP << 32 | (uint64_t)PAT_WC << 40 | (uint64_t)PAT_UCM << 48 | (uint64_t)PAT_UC << 56)

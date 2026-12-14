@@ -1,5 +1,5 @@
-// Block devices: the list of disks, range-checked reads and writes, the boot
-// self-test and the `disk` shell command.
+// Block devices: the list of disks, range-checked reads and writes, and the
+// `disk` shell command.
 
 #include <block.h>
 #include <errno.h>
@@ -68,122 +68,11 @@ static void print_disk(const struct block_device *d) {
             d->where);
 }
 
-// ---------------------------------------------------------------------------
-// Boot self-test
-// ---------------------------------------------------------------------------
-
-static uint32_t test_word(uint64_t sector, unsigned i) { return (uint32_t)(sector * 128 + i); }
-
-// The first sector of `want` sectors at `lba` in `buf` that doesn't hold the
-// test pattern (inverted with `inverted`), or -1.
-static int64_t check_pattern(const uint8_t *buf, uint64_t lba, uint32_t count, uint32_t sector_size, bool inverted) {
-    for (uint32_t s = 0; s < count; s++) {
-        const uint8_t *sec = buf + (uint64_t)s * sector_size;
-        for (unsigned i = 0; i < 128; i++) {
-            uint32_t w;
-            memcpy(&w, sec + i * 4, 4);
-            uint32_t want = test_word(lba + s, i);
-            if (w != (inverted ? ~want : want)) return (int64_t)(lba + s);
-        }
-    }
-    return -1;
-}
-
-static bool scratch_test(struct block_device *d, char *line, size_t size) {
-    uint32_t ss = d->sector_size;
-    if (ss < 512 || d->sector_count < BLOCK_TEST_WRITE_LBA + BLOCK_TEST_WRITE_COUNT + 1) {
-        ksnprintf(line, size, "disk self-test: %s has the test marker but is too small", d->name);
-        return false;
-    }
-    uint8_t *buf = kmalloc((uint64_t)BLOCK_TEST_READ_COUNT * ss);
-    if (buf == NULL) {
-        ksnprintf(line, size, "disk self-test: no memory");
-        return false;
-    }
-    bool ok = false;
-    int64_t bad;
-
-    // A long read, which takes several commands.
-    int err = block_read(d, 1, BLOCK_TEST_READ_COUNT, buf);
-    if (err) {
-        ksnprintf(line, size, "disk self-test: reading %s sectors 1-%d: %s", d->name, BLOCK_TEST_READ_COUNT,
-                  strerror(err));
-        goto out;
-    }
-    if ((bad = check_pattern(buf, 1, BLOCK_TEST_READ_COUNT, ss, false)) >= 0) {
-        ksnprintf(line, size, "disk self-test: %s sector %ld does not hold what the test disk has there", d->name,
-                  bad);
-        goto out;
-    }
-
-    // Write the inverted pattern, then read it back with a sector of the
-    // original pattern on either side.
-    uint64_t lba = BLOCK_TEST_WRITE_LBA;
-    for (uint32_t s = 0; s < BLOCK_TEST_WRITE_COUNT; s++)
-        for (unsigned i = 0; i < 128; i++) {
-            uint32_t w = ~test_word(lba + s, i);
-            memcpy(buf + (uint64_t)s * ss + i * 4, &w, 4);
-        }
-    if ((err = block_write(d, lba, BLOCK_TEST_WRITE_COUNT, buf))) {
-        ksnprintf(line, size, "disk self-test: writing %s sectors %lu-%lu: %s", d->name, lba,
-                  lba + BLOCK_TEST_WRITE_COUNT - 1, strerror(err));
-        goto out;
-    }
-    memset(buf, 0, (uint64_t)(BLOCK_TEST_WRITE_COUNT + 2) * ss);
-    if ((err = block_read(d, lba - 1, BLOCK_TEST_WRITE_COUNT + 2, buf))) {
-        ksnprintf(line, size, "disk self-test: reading back %s sectors %lu-%lu: %s", d->name, lba - 1,
-                  lba + BLOCK_TEST_WRITE_COUNT, strerror(err));
-        goto out;
-    }
-    if ((bad = check_pattern(buf + ss, lba, BLOCK_TEST_WRITE_COUNT, ss, true)) >= 0 ||
-        (bad = check_pattern(buf, lba - 1, 1, ss, false)) >= 0 ||
-        (bad = check_pattern(buf + (uint64_t)(BLOCK_TEST_WRITE_COUNT + 1) * ss, lba + BLOCK_TEST_WRITE_COUNT, 1, ss,
-                             false)) >= 0) {
-        ksnprintf(line, size, "disk self-test: %s sector %ld reads back wrong after the write", d->name, bad);
-        goto out;
-    }
-    ksnprintf(line, size, "%s: read sectors 1-%d, wrote %lu-%lu and read them back", d->name, BLOCK_TEST_READ_COUNT,
-              lba, lba + BLOCK_TEST_WRITE_COUNT - 1);
-    ok = true;
-out:
-    kfree(buf);
-    return ok;
-}
-
-bool block_self_test(char *line, size_t size) {
-    line[0] = '\0';
-    char passed[200] = ""; // what each scratch disk's test did, "; " between them
-    size_t used = 0;
+void block_list_disks(void) {
     for (size_t i = 0; i < disk_count; i++) {
         kprintf("  ");
         print_disk(disks[i]);
     }
-    for (size_t i = 0; i < disk_count; i++) {
-        struct block_device *d = disks[i];
-        if (d->sector_size < 512) continue;
-        uint8_t *first = kmalloc(d->sector_size);
-        if (first == NULL) {
-            ksnprintf(line, size, "disk self-test: no memory");
-            return false;
-        }
-        int err = block_read(d, 0, 1, first);
-        bool scratch = err == 0 && memcmp(first, BLOCK_TEST_MAGIC, sizeof BLOCK_TEST_MAGIC - 1) == 0;
-        kfree(first);
-        if (err) {
-            ksnprintf(line, size, "disk self-test: reading %s sector 0: %s", d->name, strerror(err));
-            return false;
-        }
-        if (!scratch) continue;
-        char one[96];
-        if (!scratch_test(d, one, sizeof one)) {
-            ksnprintf(line, size, "%s", one);
-            return false;
-        }
-        if (used < sizeof passed)
-            used += ksnprintf(passed + used, sizeof passed - used, "%s%s", used ? "; " : "", one);
-    }
-    if (passed[0]) ksnprintf(line, size, "disk self-test passed (%s)", passed);
-    return true;
 }
 
 // ---------------------------------------------------------------------------
