@@ -124,11 +124,13 @@ bool initramfs_unpack(const void *tar, size_t size, char *line, size_t line_size
     char path[VFS_PATH_MAX + 2];
     size_t off = 0;
     const char *problem = NULL;
+    bool ended = false;
     int err = 0;
 
     while (off + BLOCK <= size) {
         const struct ustar_header *h = (const void *)(base + off);
-        if (zero_block(base + off)) break; // the end
+        ended = zero_block(base + off);
+        if (ended) break;
         uint64_t len;
         if (memcmp(h->magic, "ustar", 5) != 0) problem = "not a USTAR header";
         else if (!checksum_ok(h)) problem = "bad header checksum";
@@ -156,6 +158,7 @@ bool initramfs_unpack(const void *tar, size_t size, char *line, size_t line_size
         }
         off += BLOCK + ALIGN_UP(len, BLOCK);
     }
+    if (!ended && !problem) problem = "archive cut short"; // between two entries, or in a header
 
     if (problem) {
         ksnprintf(line, line_size, "initramfs: %s%s%s at byte %zu; unpacked %lu files before it", err ? path : "",

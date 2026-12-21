@@ -19,7 +19,13 @@
 #                   a fault inside the crash screen don't bring it down
 #   make test-kernel build a kernel with its unit tests (KTEST, kernel/test/),
 #                   run them headless at boot, under UEFI and BIOS on 4
-#                   CPUs, and pass or fail on the result
+#                   CPUs, and pass or fail on the result; undefined
+#                   behaviour traps in this kernel
+#   make test-host  build the code that reads disks, archives, programs and
+#                   packets for this machine, with AddressSanitizer and
+#                   UndefinedBehaviorSanitizer (test/host/), and run it on
+#                   FAT volumes checked with fsck.fat and mtools, and on
+#                   thousands of damaged images and packets
 #   make test-net   plug QEMU's e1000e (UEFI) and e1000 (BIOS) cards into a
 #                   script that plays the rest of a LAN: the kernel must get
 #                   an address from its DHCP server and answer ARP, ping, a
@@ -95,7 +101,7 @@ QEMU_COMMON = qemu-system-x86_64 -M q35 -m 512M -cpu max -smp 4 \
 	-vga none -device VGA,xres=$(RES_X),yres=$(RES_Y),vgamem_mb=32 \
 	-serial stdio
 
-.PHONY: all kernel user run run-bios debug usb test test-crash test-kernel test-net crash-test compdb clean FORCE
+.PHONY: all kernel user run run-bios debug usb test test-crash test-kernel test-host test-net crash-test compdb clean FORCE
 
 all: $(ISO)
 kernel: $(KERNEL)
@@ -253,14 +259,51 @@ crash-test:
 	$(CRASH_MAKE) run
 
 # A kernel with the unit tests (ktest.h), built separately in build/ktest. It
-# runs them at boot and exits QEMU with the result.
-KTEST_MAKE := $(MAKE) BUILD=$(BUILD)/ktest EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DMYOS_KTEST"
+# runs them at boot and exits QEMU with the result. Undefined behaviour in it
+# (or in a user program) executes an invalid instruction, so the crash screen
+# names the function. Not -fsanitize=function: it puts data in front of every
+# function, where the symbol table has no name for it.
+KTEST_SANITIZE := -fsanitize=undefined -fsanitize-trap=undefined -fno-sanitize=function
+KTEST_MAKE := $(MAKE) BUILD=$(BUILD)/ktest EXTRA_CFLAGS="$(EXTRA_CFLAGS) $(KTEST_SANITIZE) -DMYOS_KTEST"
 
 test-kernel:
 	$(KTEST_MAKE) $(BUILD)/ktest/myos.iso
 	@test -n "$(OVMF)" || { echo "UEFI firmware (OVMF/edk2) not found"; exit 1; }
 	OVMF="$(OVMF)" scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest.log
 	OVMF= scripts/ktest.sh $(BUILD)/ktest/myos.iso $(BUILD)/test/ktest-bios.log
+
+# The parsers as a program for this machine (test/host/host.h). Its own copy
+# of cpu.h, arch.h and shell.h come before the kernel's. kernel/src/string.c
+# is only there for strerror: the C library's memcpy and the others are the
+# ones AddressSanitizer checks. Mach-O's uint64_t isn't the unsigned long
+# that kprintf's %lu wants, though it is as long: hence -Wno-format.
+HOST_BUILD := $(BUILD)/host
+HOST_SRCS := $(addprefix kernel/src/,bcache.c block.c crc32.c dhcp.c elf.c fat.c initramfs.c kprintf.c net.c part.c \
+	socket.c string.c tcp.c tmpfs.c vfs.c) $(wildcard test/host/*.c)
+HOST_OBJS := $(HOST_SRCS:%=$(HOST_BUILD)/%.o)
+HOST_SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all
+
+HOST_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-format \
+	-fno-omit-frame-pointer $(HOST_SANITIZE) -MMD -MP $(EXTRA_CFLAGS)
+HOST_KERNEL_CFLAGS := $(HOST_CFLAGS) -ffreestanding -fno-builtin -nostdinc -isystem $(CLANG_INC) \
+	-Itest/host -Itest/host/include -Ikernel/include -Dstrerror=kernel_strerror
+
+$(HOST_BUILD)/%.c.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_KERNEL_CFLAGS) -c $< -o $@
+
+$(HOST_BUILD)/kernel/src/string.c.o: HOST_KERNEL_CFLAGS += \
+	$(foreach f,memcpy memset memmove memcmp strlen strcmp,-D$(f)=kernel_$(f))
+
+$(HOST_BUILD)/test/host/host.c.o: test/host/host.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_CFLAGS) -c $< -o $@
+
+$(HOST_BUILD)/test-host: $(HOST_OBJS)
+	$(CC) $(HOST_SANITIZE) $^ -o $@
+
+test-host: $(HOST_BUILD)/test-host
+	scripts/host-test.sh $(HOST_BUILD)/test-host $(BUILD)/test/host
 
 test-net: $(ISO)
 	OVMF="$(OVMF)" python3 -I scripts/net-test.py $(ISO) $(BUILD)/test/net-e1000e.log e1000e
@@ -275,4 +318,4 @@ compdb:
 clean:
 	rm -rf $(BUILD)
 
--include $(OBJS:.o=.d) $(USER_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(USER_OBJS:.o=.d) $(HOST_OBJS:.o=.d)

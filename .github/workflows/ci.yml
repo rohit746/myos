@@ -29,13 +29,16 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            clang lld xorriso qemu-system-x86 ovmf make mtools dosfstools
+            clang libclang-rt-dev llvm lld xorriso qemu-system-x86 ovmf make mtools dosfstools
           clang --version | head -1
           ld.lld --version
           qemu-system-x86_64 --version | head -1
 
       - name: Build (warnings are errors)
         run: make EXTRA_CFLAGS=-Werror
+
+      - name: Sanitizer tests on the host (damaged disks, archives, programs, packets)
+        run: make test-host EXTRA_CFLAGS=-Werror
 
       - name: Boot test (UEFI + BIOS)
         run: make test

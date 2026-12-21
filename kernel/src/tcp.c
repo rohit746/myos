@@ -448,7 +448,7 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len) {
         bool can_take = c->state == ESTABLISHED || c->state == FIN_WAIT_1 || c->state == FIN_WAIT_2;
         int32_t gap = (int32_t)(seq - c->rcv_nxt);
         if (can_take && gap <= 0) {
-            size_t skip = (size_t)-gap; // already have these
+            size_t skip = c->rcv_nxt - seq; // already have these
             size_t taken = 0, n = skip < dlen ? dlen - skip : 0;
             if (n) {
                 size_t room = c->user_closed ? n : RECV_BUFFER - c->rlen;

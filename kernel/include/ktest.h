@@ -14,7 +14,9 @@
 // interrupt handlers, so a test may count heap allocations and free pages
 // before and after. Tests live in kernel/test/, which only that
 // build compiles. A KTEST in any other file compiles to nothing without
-// MYOS_KTEST, so a normal kernel holds no test code.
+// MYOS_KTEST, so a normal kernel holds no test code. Undefined behaviour in
+// that build (an out-of-range shift, signed overflow, a misaligned pointer)
+// ends in an "invalid opcode" crash screen naming the function.
 //
 // A failed check prints its file:line. KASSERT also ends the test (it
 // returns from the function it is in, so use it in the KTEST's own body, or
