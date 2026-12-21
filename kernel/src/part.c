@@ -130,9 +130,10 @@ static bool valid_mbr(const uint8_t *sector) {
 }
 
 // The logical partitions in the extended partition at `ext` (sectors),
-// numbered from 5. Returns how many were added.
-static unsigned scan_logical(struct block_device *disk, uint64_t ext, uint64_t ext_sectors, uint8_t *sector) {
-    unsigned added = 0, number = 5;
+// numbered from *number on. Returns how many were added.
+static unsigned scan_logical(struct block_device *disk, uint64_t ext, uint64_t ext_sectors, unsigned *number,
+                             uint8_t *sector) {
+    unsigned added = 0;
     uint64_t ebr = ext;
     for (int n = 0; n < MAX_LOGICAL; n++) {
         if (block_read(disk, ebr, 1, sector) != 0) break;
@@ -142,10 +143,10 @@ static unsigned scan_logical(struct block_device *disk, uint64_t ext, uint64_t e
         memcpy(&next, sector + MBR_ENTRIES_OFFSET + sizeof part, sizeof next);
         if (part.type != 0 && part.sectors != 0) {
             char buf[16];
-            if (add_partition(disk, number, ebr + part.lba, part.sectors, "MBR",
+            if (add_partition(disk, *number, ebr + part.lba, part.sectors, "MBR",
                               mbr_type_name(part.type, buf, sizeof buf)))
                 added++;
-            number++;
+            (*number)++;
         }
         // The next EBR is relative to the start of the extended partition.
         if (!is_extended(next.type) || next.lba == 0 || next.lba >= ext_sectors) break;
@@ -158,10 +159,11 @@ static unsigned scan_mbr(struct block_device *disk, uint8_t *sector) {
     struct mbr_entry e[4];
     memcpy(e, sector + MBR_ENTRIES_OFFSET, sizeof e);
     unsigned added = 0;
+    unsigned logical = 5; // the next logical partition; there may be several extended ones
     for (int i = 0; i < 4; i++) {
         if (e[i].type == 0) continue;
         if (is_extended(e[i].type)) {
-            added += scan_logical(disk, e[i].lba, e[i].sectors, sector);
+            added += scan_logical(disk, e[i].lba, e[i].sectors, &logical, sector);
             continue;
         }
         char buf[16];
